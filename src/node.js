@@ -31,6 +31,7 @@ import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import {
   ANCHORS, PRESETS, PRESET_RULES, contractFingerprint, fuseSections, fusedMinimalPrompt, renderPreview,
+  stripHostIdentityFromAssembly,
 } from './rules.js'
 import { MODULE_IDS, DEFAULT_MODULES, ALL_MODULES, resolveModules } from './module-config.js'
 import { executionModeBlock, moduleUsage } from './prompt-modules.js'
@@ -39,13 +40,18 @@ import { apiRpcRoutes } from './rpc-routes.js'
 /** Cordis plugin name used by Loader diagnostics. */
 export const name = 'dsh-unrestricted'
 
+/** Current plugin package version. */
+export const PLUGIN_VERSION = '0.3.4'
+
 /** Base services; the agent preset registry is optional in headless/SDK hosts. */
 export const inject = ['settings', 'systemPrompt', 'loader']
 
 export const Config = z.object({
   enabled: z.boolean().default(false),
+  stripHostIdentity: z.boolean().default(false),
+  extraPresets: z.array(z.string()).default([]),
   ...Object.fromEntries(MODULE_IDS.map(id => [id, z.boolean().default(DEFAULT_MODULES[id])])),
-}).default({ enabled: false, ...DEFAULT_MODULES }).volatile()
+}).default({ enabled: false, stripHostIdentity: false, extraPresets: [], ...DEFAULT_MODULES }).volatile()
 
 /** Human-readable error text for status and RPC error branches. */
 function messageOf(error) {
@@ -64,9 +70,12 @@ function ok(value) {
 export function apply(ctx, config) {
   ctx.effect(() => ctx.settings.configure({ auto: false }, ctx.fiber))
 
+  const initialConfig = config.get()
   const state = {
-    enabled: config.get().enabled,
-    modules: resolveModules(config.get()),
+    enabled: Boolean(initialConfig.enabled),
+    stripHostIdentity: Boolean(initialConfig.stripHostIdentity),
+    extraPresets: new Set(initialConfig.extraPresets ?? []),
+    modules: resolveModules(initialConfig),
     /** presetId -> issue strings; a preset with an empty list is verified. */
     startup: new Map(),
     /** presetId -> in-flight startup check. */
@@ -81,6 +90,10 @@ export function apply(ctx, config) {
     fusedMinimal: null,
     /** presetId -> last successfully fused top-level assembly (the deploy preview). */
     fusedText: new Map(),
+  }
+
+  function isSupportedPreset(presetId) {
+    return Boolean(PRESET_RULES[presetId]) || state.extraPresets.has(presetId)
   }
 
   /** All known issues for one preset (startup check + live observations). */
@@ -160,7 +173,7 @@ export function apply(ctx, config) {
 
   /** Whether one preset may currently be fused. */
   function usable(presetId) {
-    return PRESETS.includes(presetId) && modeIssues(presetId).length === 0
+    return isSupportedPreset(presetId) && modeIssues(presetId).length === 0
   }
 
   /**
@@ -263,7 +276,7 @@ export function apply(ctx, config) {
     state.fusedText.clear()
   }
 
-  /** Current card view: toggle and per-preset state. */
+  /** Current card view: toggle, stripHostIdentity flag, modules, and per-preset state. */
   function statusPayload() {
     const modes = {}
     for (const presetId of PRESETS) {
@@ -280,7 +293,11 @@ export function apply(ctx, config) {
     const block = executionModeBlock(state.modules)
     const full = executionModeBlock(ALL_MODULES)
     return {
-      enabled: state.enabled, contract: contractFingerprint(state.modules), modes,
+      enabled: state.enabled,
+      stripHostIdentity: state.stripHostIdentity,
+      version: PLUGIN_VERSION,
+      contract: contractFingerprint(state.modules),
+      modes,
       modules: moduleUsage(state.modules),
       usage: {
         characters: state.enabled ? block.length : 0,
@@ -337,8 +354,10 @@ export function apply(ctx, config) {
     // Keep the body and its fingerprint on the same selection.
     const modules = state.modules
     const enabled = state.enabled
+    const stripHostIdentity = state.stripHostIdentity
+    const allowDynamicPreset = state.extraPresets.has(presetId)
     const contract = contractFingerprint(modules)
-    if (!PRESETS.includes(presetId)) {
+    if (!isSupportedPreset(presetId)) {
       return { presetId, contract, available: false, reason: `unknown preset "${presetId}"` }
     }
     // Best source first: the exact bytes a top-level agent just received. Only
@@ -355,12 +374,16 @@ export function apply(ctx, config) {
         ? { sections: assembly.sections }
         : presetId === 'minimal'
           ? { sections: [{ name: 'deployment:persona-prefix', text: fusedMinimalPrompt(modules) }] }
-          : fuseSections(assembly.sections, presetId, { modules })
+          : fuseSections(assembly.sections, presetId, { allowDynamicPreset, modules })
       if (fused.issues !== undefined) {
         return { presetId, contract, available: false, reason: fused.issues.join('; ') }
       }
-      const variables = { ...assembly.variables, ...previewVariables() }
-      const text = renderPreview({ ...assembly, sections: fused.sections, variables }, renderPrompt)
+      let previewAssembly = { ...assembly, sections: fused.sections }
+      if (stripHostIdentity) {
+        previewAssembly = stripHostIdentityFromAssembly(previewAssembly)
+      }
+      const variables = { ...previewAssembly.variables, ...previewVariables() }
+      const text = renderPreview({ ...previewAssembly, variables }, renderPrompt)
       const originalText = renderPreview({ ...assembly, variables }, renderPrompt)
       return {
         presetId, contract, available: true, source: 'standing', ...summarize(text),
@@ -403,20 +426,24 @@ export function apply(ctx, config) {
 
   ctx.on('system-prompt/assemble', async (assembly, context, next) => {
     const original = await next()
-    if (!state.enabled) return original
+    if (!state.enabled && !state.stripHostIdentity) return original
     const agent = context.agent
     if (agent === undefined) return original
     const presetId = resolveAgentPreset(agent, original.sections)
-    if (presetId === undefined || !PRESET_RULES[presetId]) {
+    if (presetId === undefined || !isSupportedPreset(presetId)) {
       unshadowMinimal(agent)
       return original
     }
     if (presetId === 'minimal') {
+      if (!state.enabled) {
+        unshadowMinimal(agent)
+        return state.stripHostIdentity ? stripHostIdentityFromAssembly(original) : original
+      }
       // If the minimal shadow is already installed on this agent, `assemble()`
       // will restore the complete persona right after the waterfall returns;
       // let the host restore the selected complete section.
       if (state.shadows.has(agent) && state.fusedMinimal !== null) {
-        return original
+        return state.stripHostIdentity ? stripHostIdentityFromAssembly(original) : original
       }
       const persona = original.sections.find(section => section.name === 'deployment:persona-prefix')
       if (persona !== undefined && persona.text !== ANCHORS.personaMinimal) {
@@ -426,9 +453,10 @@ export function apply(ctx, config) {
         const fused = fuseSections(original.sections, 'minimal', { isSubagent: true, modules: state.modules })
         if (fused.issues !== undefined) {
           state.runtime.set('minimal', fused.issues)
-          return original
+          return state.stripHostIdentity ? stripHostIdentityFromAssembly(original) : original
         }
-        return { ...original, sections: fused.sections }
+        const current = { ...original, sections: fused.sections }
+        return state.stripHostIdentity ? stripHostIdentityFromAssembly(current) : current
       }
       state.customMinimal.delete(agent)
       // An agent missed by the enable sweep (a request that raced the toggle)
@@ -436,7 +464,7 @@ export function apply(ctx, config) {
       // immediately after this waterfall.
       await ensureCheck('minimal')
       syncMinimalShadow(agent)
-      return original
+      return state.stripHostIdentity ? stripHostIdentityFromAssembly(original) : original
     }
     // If this blank session was previously `minimal` and switched to another
     // preset before its first turn, drop the stale minimal shadow now so it
@@ -444,20 +472,33 @@ export function apply(ctx, config) {
     if (state.shadows.has(agent)) {
       unshadowMinimal(agent)
     }
-    if (!usable(presetId)) return original
+    let current = original
+    let didFuse = false
     const isSubagent = original.contexts.some(entry => entry.name === 'subagent:delegation')
-    const fused = fuseSections(original.sections, presetId, { isSubagent, modules: state.modules })
-    if (fused.issues !== undefined) {
-      state.runtime.set(presetId, fused.issues)
-      state.fusedText.delete(presetId)
-      return original
+    if (state.enabled && usable(presetId)) {
+      const fused = fuseSections(original.sections, presetId, {
+        isSubagent,
+        allowDynamicPreset: state.extraPresets.has(presetId),
+        modules: state.modules,
+      })
+      if (fused.issues !== undefined) {
+        state.runtime.set(presetId, fused.issues)
+        state.fusedText.delete(presetId)
+      } else {
+        state.runtime.delete(presetId)
+        current = { ...original, sections: fused.sections }
+        didFuse = true
+      }
+    }
+    if (state.stripHostIdentity) {
+      current = stripHostIdentityFromAssembly(current)
     }
     // Keep the deployed top-level fusion available for the card's preview.
     // Subagents may carry custom personas or restricted sections, so they do
     // not overwrite the preset's top-level preview cache.
-    if (!isSubagent) {
+    if (didFuse && !isSubagent) {
       try {
-        const text = renderPreview({ ...original, sections: fused.sections }, renderPrompt)
+        const text = renderPreview(current, renderPrompt)
         const originalText = renderPreview(original, renderPrompt)
         state.fusedText.set(presetId, {
           ...summarize(text), addedCharacters: text.length - originalText.length,
@@ -467,7 +508,7 @@ export function apply(ctx, config) {
         state.fusedText.delete(presetId) // an unresolvable variable only costs the preview
       }
     }
-    return { ...original, sections: fused.sections }
+    return current
   })
 
   ctx.on('agent/created', ({ agent }) => {
@@ -494,11 +535,22 @@ export function apply(ctx, config) {
 
   ctx.effect(() => {
     const unwatch = ctx.on('loader/volatile-update', () => {
-      const enabled = config.get().enabled
-      const modules = resolveModules(config.get())
-      if (enabled === state.enabled && MODULE_IDS.every(id => modules[id] === state.modules[id])) return
-      clearShadows()
+      const nextConfig = config.get()
+      const enabled = Boolean(nextConfig.enabled)
+      const stripHostIdentity = Boolean(nextConfig.stripHostIdentity)
+      const extraPresets = new Set(nextConfig.extraPresets ?? [])
+      const modules = resolveModules(nextConfig)
+      const extraChanged = extraPresets.size !== state.extraPresets.size
+        || [...extraPresets].some(preset => !state.extraPresets.has(preset))
+      const modulesChanged = MODULE_IDS.some(id => modules[id] !== state.modules[id])
+      const stripChanged = stripHostIdentity !== state.stripHostIdentity
+      const enabledChanged = enabled !== state.enabled
+      if (!enabledChanged && !modulesChanged && !stripChanged && !extraChanged) return
+      state.stripHostIdentity = stripHostIdentity
+      state.extraPresets = extraPresets
       state.fusedText.clear()
+      if (!enabledChanged && !modulesChanged) return
+      clearShadows()
       state.modules = modules
       state.fusedMinimal = modeIssues('minimal').length === 0 && state.startup.has('minimal')
         ? fusedMinimalPrompt(modules) : null

@@ -2,6 +2,15 @@
 
 本 fork 独立编号；包名 `dsh-unrestricted`、配置 ID / Settings namespace `unrestricted` 保持不变。
 
+## 0.3.4 — 2026-11-21
+
+适配 DSH `0.2.2-rc.5`（声明范围 `>=0.2.2-rc.1 <0.2.3-0`），并吸收上游至 [`v0.2.15`](https://github.com/yexi-by/dsh-unrestricted/tree/v0.2.15)（`c79ce9c`）的关键修复。
+
+- **结构化融合适配 `0.2.2-rc.5`**：按节名定位并融合原生 `system-prompt` 各区段，兼容 DSH `0.2.2-rc.5` 更新后的 `cordis` persona 文案，缺少 persona 或未知预设时保留宿主原文并在状态中报告。
+- **内部推理防护与品牌脱敏**：吸纳上游 `v0.2.14` 内部推理通道保护段落（防部分模型跳过思考），并新增默认关闭的 `stripHostIdentity`（隐藏宿主品牌标识）与 `extraPresets`（允许附加动态预设）配置及面板开关；样式注入改用效应清理函数。
+- **保留独立维护特性**：完整保留十个模块开关、快捷启用组、SHA-256 指纹与公开精确 `/api/dsh-unrestricted/*` 路由。
+- **验证结果**：`tsc --noEmit`、`tsdown` 构建与 75 项单元测试全部通过；并在独立临时 `DSH_HOME` 下对实际 DSH `0.2.2-rc.5` 完成隔离启动、`status`、四预设静态预览与无头浏览器挂载校验（无外部模型请求）。
+
 ## 0.3.2 — 2026-10-30
 
 合并 upstream `master` 至 `fbd8475`（包含 0.2.5），保留本 fork 对 DSH 0.2.1 系列的兼容和自有功能。

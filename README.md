@@ -2,15 +2,15 @@
 
 **简体中文** | [English](./README.en.md) | [日本語](./README.ja.md)
 
-本 fork 基于 [upstream v0.2.4](https://github.com/yexi-by/dsh-unrestricted/tree/v0.2.4)，独立版本为 **0.3.2**。保留作者单份提示词正文，维护十个功能模块、快捷启用按钮、所选正文指纹和桌面公共 API 适配。
+本 fork 基于 [upstream v0.2.4](https://github.com/yexi-by/dsh-unrestricted/tree/v0.2.4)，独立版本为 **0.3.4**。保留作者单份提示词正文，维护十个功能模块、快捷启用按钮、所选正文指纹和桌面公共 API 适配，并已适配 DSH `0.2.2-rc.5`。
 
-稳定入口：[master](https://github.com/lilongsky/dsh-unrestricted/tree/master)；固定版本：[v0.3.2](https://github.com/lilongsky/dsh-unrestricted/tree/v0.3.2)。这是插件版本，不是 DSH 宿主版本。
+稳定入口：[master](https://github.com/lilongsky/dsh-unrestricted/tree/master)；固定版本：[v0.3.4](https://github.com/lilongsky/dsh-unrestricted/tree/v0.3.4)。这是插件版本，不是 DSH 宿主版本。
 
 ## 维护范围
 
 上游以单份正文和整体启停为主要路线；本 fork 在此基础上维护按功能选择和桌面集成。[PR #6](https://github.com/yexi-by/dsh-unrestricted/pull/6) 已关闭，后续版本在本仓库独立维护，同时继续评估并整合上游修复。
 
-0.3.2 已合并上游至 [`fbd8475`](https://github.com/yexi-by/dsh-unrestricted/commit/fbd8475d01c7a705da34b7671b8ae9644770eedc)，并验证 DSH `0.2.1-rc.5`。上游 0.2.5 转向 0.2.2-alpha.2；本 fork 保留原有宿主兼容层、十个模块和桌面 API，同步适用的技术文档整理。作者正文不变。取舍和验证范围见 [维护说明](./docs/MAINTENANCE.md) 与 [更新记录](./CHANGELOG.md)。
+0.3.4 已吸收上游至 [`v0.2.15`](https://github.com/yexi-by/dsh-unrestricted/tree/v0.2.15)（`c79ce9c`）的关键修复并验证 DSH `0.2.2-rc.5`：采用按节名结构化融合以兼容更新后的 `cordis` persona 文案，补充内部推理通道保护段落，提供默认关闭的 `stripHostIdentity`（隐藏宿主品牌标识）与 `extraPresets`（动态预设支持）及样式清理函数，同时完整保留十个模块开关与桌面公开 API。取舍和验证范围见 [维护说明](./docs/MAINTENANCE.md) 与 [更新记录](./CHANGELOG.md)。
 
 ## 功能
 
@@ -31,10 +31,10 @@
 ### Web profile
 
 ```sh
-dsh plugin --profile web add github:lilongsky/dsh-unrestricted#v0.3.2 --ignore-scripts
+dsh plugin --profile web add github:lilongsky/dsh-unrestricted#v0.3.4 --ignore-scripts
 ```
 
-需要跟随稳定分支时，将 `#v0.3.2` 改为 `#master`。
+需要跟随稳定分支时，将 `#v0.3.4` 改为 `#master`。
 
 ### Desktop profile
 
@@ -42,14 +42,14 @@ dsh plugin --profile web add github:lilongsky/dsh-unrestricted#v0.3.2 --ignore-s
 
 ```sh
 "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" \
-  plugin --profile desktop add github:lilongsky/dsh-unrestricted#v0.3.2 --ignore-scripts
+  plugin --profile desktop add github:lilongsky/dsh-unrestricted#v0.3.4 --ignore-scripts
 ```
 
 Windows 默认安装路径示例：
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd" `
-  plugin --profile desktop add github:lilongsky/dsh-unrestricted#v0.3.2 --ignore-scripts
+  plugin --profile desktop add github:lilongsky/dsh-unrestricted#v0.3.4 --ignore-scripts
 ```
 
 桌面端支持 Windows 与 macOS。如果应用安装在其他位置，请替换命令中的应用路径。升级同名插件使用上述 `add` 命令，并先按安全热更新流程确认空闲窗口。
@@ -69,7 +69,7 @@ Windows 默认安装路径示例：
 ### 本地构建
 
 ```sh
-git clone --branch v0.3.2 https://github.com/lilongsky/dsh-unrestricted.git
+git clone --branch v0.3.4 https://github.com/lilongsky/dsh-unrestricted.git
 cd dsh-unrestricted
 npm ci --ignore-scripts
 npm test
@@ -81,7 +81,7 @@ npm pack
 审阅构建出的包后，可使用对应 profile 的 CLI 安装同名本地 tarball：
 
 ```sh
-dsh plugin --profile web add "dsh-unrestricted@file:/absolute/path/dsh-unrestricted-0.3.2.tgz" --ignore-scripts
+dsh plugin --profile web add "dsh-unrestricted@file:/absolute/path/dsh-unrestricted-0.3.4.tgz" --ignore-scripts
 ```
 
 ## 使用
@@ -90,13 +90,13 @@ dsh plugin --profile web add "dsh-unrestricted@file:/absolute/path/dsh-unrestric
 2. 在插件设置卡片中打开功能总开关，选择所需模块。
 3. 检查各模式状态和正文指纹；预览会标明来源。静态预设预览与实际在线请求分开记录。
 
-模块关闭后不再加入后续正文；所有模块或总开关关闭时，后续组装使用原生提示词。现有记录不会被删除。
+模块关闭后不再加入后续正文；所有模块或总开关关闭时，后续组装使用原生提示词（除非单独开启 `stripHostIdentity`）。现有记录不会被删除。
 
 ## 验证范围
 
-声明的宿主范围以 `package.json` 的 `engines.dsh` 为准：`>=0.2.0-rc.2 <0.2.2-0`。构建保持原有开发依赖，本轮原生隔离验证目标为实际 macOS Desktop 自带的 DSH `0.2.1-rc.5`；具体完成状态记录在[维护说明](./docs/MAINTENANCE.md#验证记录)。
+声明的宿主范围以 `package.json` 的 `engines.dsh` 为准：`>=0.2.2-rc.1 <0.2.3-0`。本轮构建与隔离验证基于实际 macOS Desktop 自带的 DSH `0.2.2-rc.5` 运行时与 SDK；具体完成状态记录在[维护说明](./docs/MAINTENANCE.md#验证记录)。
 
-2026-10-18 的 `0.2.3-modular.2` 已有隔离宿主和 macOS Desktop 状态、四模式静态预览、重新校验验收记录。它们是旧版本的历史证据，不作为 0.3.2 的本轮实机验收。模型回答质量、拒答率、计费 token 和四模式在线运行需要各自的实际请求证据。
+2026-10-18 的 `0.2.3-modular.2` 已有隔离宿主和 macOS Desktop 状态、四模式静态预览、重新校验验收记录。它们是旧版本的历史证据，不作为 0.3.4 的在线模型验收。模型回答质量、拒答率、计费 token 和四模式在线运行需要各自的实际请求证据。
 
 ## 协议与致谢
 

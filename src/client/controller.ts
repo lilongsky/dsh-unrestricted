@@ -16,6 +16,7 @@ import { MODULE_IDS, MODULE_GROUPS, DEFAULT_MODULES, resolveModules, type Module
 /** The toggle section stored in the `unrestricted` settings namespace. */
 export interface UnrestrictedSettings extends Partial<ModuleSettings> {
   enabled?: boolean
+  stripHostIdentity?: boolean
 }
 
 /** Per-preset fusion state reported by the host half. */
@@ -27,6 +28,8 @@ export interface UnrestrictedModeState {
 /** Host status endpoint payload. */
 export interface UnrestrictedStatus {
   enabled: boolean
+  stripHostIdentity?: boolean
+  version?: string
   contract: string
   modes: Record<string, UnrestrictedModeState>
   modules: Array<{ id: ModuleId; enabled: boolean; characters: number; bytes: number }>
@@ -61,6 +64,8 @@ export interface UnrestrictedPreviewEntry {
 export interface UnrestrictedViewSnapshot {
   /** Persisted toggle; undefined until the settings scope first syncs. */
   enabled: boolean
+  /** Persisted host-brand stripping option. */
+  stripHostIdentity: boolean
   modules: ModuleSettings
   /** Whether the Host document accepts writes. */
   writable: boolean
@@ -93,6 +98,8 @@ export interface UnrestrictedCardInjected {
   }
   /** Persist the toggle. */
   setEnabled: (enabled: boolean) => Promise<void>
+  /** Persist host-brand stripping independently of the main toggle. */
+  setStripHostIdentity: (strip: boolean) => Promise<void>
   setModule: (id: ModuleId, enabled: boolean) => Promise<void>
   /** Open one group in a single native mutation, preserving every other choice. */
   enableModules: (group: EnableGroup) => Promise<void>
@@ -124,6 +131,7 @@ export function createUnrestrictedController(ctx: Context) {
 
   let snapshot: UnrestrictedViewSnapshot = {
     enabled: false,
+    stripHostIdentity: false,
     modules: { ...DEFAULT_MODULES },
     writable: false,
     settingsStatus: 'loading',
@@ -147,11 +155,15 @@ export function createUnrestrictedController(ctx: Context) {
   function publish(): void {
     const settingsSnapshot = settings.getSnapshot()
     const enabled = settingsSnapshot.value?.enabled === true
+    const stripHostIdentity = settingsSnapshot.value?.stripHostIdentity === true
     const modules = resolveModules(settingsSnapshot.value)
-    const changed = enabled !== snapshot.enabled || MODULE_IDS.some(id => modules[id] !== snapshot.modules[id])
+    const changed = enabled !== snapshot.enabled
+      || stripHostIdentity !== snapshot.stripHostIdentity
+      || MODULE_IDS.some(id => modules[id] !== snapshot.modules[id])
     if (changed) previewRequests.clear()
     snapshot = {
       enabled,
+      stripHostIdentity,
       modules,
       writable: settingsSnapshot.writable,
       settingsStatus: settingsSnapshot.status,
@@ -202,7 +214,7 @@ export function createUnrestrictedController(ctx: Context) {
   const refresh = () => readStatus('status')
   const recheck = () => readStatus('recheck')
 
-  function setField(field: 'enabled' | ModuleId, value: boolean): Promise<void> {
+  function setField(field: 'enabled' | 'stripHostIdentity' | ModuleId, value: boolean): Promise<void> {
     return whileBusy(async () => {
       const accepted = await settings.set(field, value)
       if (!accepted) throw new Error('Setting was not saved')
@@ -212,6 +224,7 @@ export function createUnrestrictedController(ctx: Context) {
   }
 
   const setEnabled = (enabled: boolean) => setField('enabled', enabled)
+  const setStripHostIdentity = (strip: boolean) => setField('stripHostIdentity', strip)
   const setModule = (id: ModuleId, enabled: boolean) => setField(id, enabled)
 
   function enableModules(group: EnableGroup): Promise<void> {
@@ -271,7 +284,7 @@ export function createUnrestrictedController(ctx: Context) {
   void refresh()
   return {
     face: (): UnrestrictedCardInjected => ({
-      hooks: { view }, setEnabled, setModule, enableModules, recheck, refresh, loadPreview,
+      hooks: { view }, setEnabled, setStripHostIdentity, setModule, enableModules, recheck, refresh, loadPreview,
     }),
   }
 }

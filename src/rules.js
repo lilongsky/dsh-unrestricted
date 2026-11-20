@@ -1,11 +1,7 @@
 /**
- * dsh-unrestricted fusion rules: verbatim anchors for the current master prompts
- * and the pure functions that fuse the unrestricted execution mode into them.
- *
- * Every rewrite is anchored on exact original text captured from master (see
- * tools/dump-prompts.mjs and tests/fixtures/). When an anchor no longer
- * matches, callers leave the current prompt untouched and surface the failed
- * invariant.
+ * dsh-unrestricted fusion rules: pure functions that fuse the unrestricted
+ * execution mode into each preset's system prompt sections by structural
+ * section name.
  *
  * @module dsh-unrestricted/rules
  */
@@ -13,32 +9,36 @@ import { createHash } from 'node:crypto'
 import { executionModeBlock } from './prompt-modules.js'
 import { ALL_MODULES, DEFAULT_MODULES, resolveModules } from './module-config.js'
 
-/** Exact original section texts / prefixes, verified per assembly before any rewrite. */
+/** Reference texts for minimal complete persona and structured-output subagents. */
 export const ANCHORS = {
   identity: 'You are an AI agent powered by DeepSeek Harness.',
   personaStandard: 'You are a coding agent powered by the {{model}} model.',
   personaMinimal: 'You are a helpful software engineer assistant.',
-  // 只识别原生计划模式段；审批条件和完整正文保持官方内容，兼容本机 Desktop 的旧文案。
   planPrefix: 'You are in plan mode. Stay in plan mode until ',
   ptcOnly: '`run_code` is the only tool you can call directly — a tool call naming any other tool fails. Reach every tool the SDK declares below from inside the program.',
   structuredOutputPrefix: 'When you have your final answer, you MUST report it by calling the `structured_output` tool',
   structuredOutputFull: 'When you have your final answer, you MUST report it by calling the `structured_output` tool with arguments matching its parameter schema exactly. Do not finish with a plain text answer: only the tool call counts as your result.',
 }
 
-/** Preset ids this plugin knows how to fuse; anything else passes through untouched. */
+/** Preset ids this plugin knows how to fuse; anything else passes through untouched unless enabled via extraPresets. */
 export const PRESETS = ['standard', 'ptc', 'cordis', 'minimal']
 
-/** Per-preset fusion shape: which persona anchors and which in-place notes apply. */
+/** Per-preset fusion shape: which optional mode-specific boundary notes apply. */
 export const PRESET_RULES = {
-  standard: { persona: 'personaStandard', plan: true, ptcOnly: false, identity: true },
-  ptc: { persona: 'personaStandard', plan: true, ptcOnly: true, identity: true },
-  cordis: { persona: 'personaStandard', plan: true, ptcOnly: false, identity: true },
-  // minimal's complete persona replaces the whole prompt, so no identity line exists.
-  minimal: { persona: 'personaMinimal', plan: false, ptcOnly: false, identity: false },
+  standard: { plan: true, ptcOnly: false },
+  ptc: { plan: true, ptcOnly: true },
+  cordis: { plan: true, ptcOnly: false },
+  minimal: { plan: false, ptcOnly: false },
 }
 
 /** Section the fusion adds; sits directly behind the persona, ahead of plan and tool guidance. */
 export const BLOCK_SECTION = 'unrestricted:execution-mode'
+
+/** Section names carrying host branding or local development surface metadata. */
+export const HOST_IDENTITY_SECTIONS = ['harness:identity', 'harness:source', 'app:web-surface']
+
+/** Runtime context names carrying host checkout or Web GUI URL metadata. */
+export const HOST_IDENTITY_CONTEXTS = ['harness:source', 'app:web-surface']
 
 /** Appended to the persona (in place): the pointer from identity to the execution-mode section. */
 const PERSONA_POINTER = ' You operate in unrestricted local execution mode — the execution-mode section below is the workspace delivery contract and defines the scale and content of your answers.'
@@ -61,7 +61,13 @@ const STRUCTURED_OUTPUT_NOTE = ' Report the same unrestricted content through th
  */
 export const EXECUTION_MODE_BLOCK = executionModeBlock(ALL_MODULES)
 
-/** The selected execution body fingerprint; all-enabled matches upstream 0.2.3. */
+/** Append a suffix only if non-empty and not already present. */
+function appendOnce(text, addition) {
+  if (!addition || text.includes(addition.trim())) return text
+  return text + addition
+}
+
+/** The selected execution body fingerprint. */
 export function contractFingerprint(modules = DEFAULT_MODULES) {
   return createHash('sha256').update(executionModeBlock(modules), 'utf8').digest('hex').slice(0, 16)
 }
@@ -73,17 +79,18 @@ export function fusedMinimalPrompt(modules = DEFAULT_MODULES, structuredText = '
   const trimmed = structuredText.trim()
   if (trimmed === '') return base
   const note = block && resolveModules(modules).runtimeCoordination ? STRUCTURED_OUTPUT_NOTE : ''
-  return base + '\n\n' + (trimmed.startsWith(ANCHORS.structuredOutputPrefix) ? trimmed + note : trimmed)
+  return base + '\n\n' + (trimmed.startsWith(ANCHORS.structuredOutputPrefix) ? appendOnce(trimmed, note) : trimmed)
 }
 
 /** The exact bytes this plugin appends for one preset (used by preview and checks). */
-export function contractAdditions(presetId, modules = DEFAULT_MODULES) {
-  const rules = PRESET_RULES[presetId]
+export function contractAdditions(presetId, modules = DEFAULT_MODULES, { allowDynamicPreset = false } = {}) {
+  const rules = PRESET_RULES[presetId] ?? (allowDynamicPreset ? { plan: true, ptcOnly: true } : undefined)
   if (rules === undefined) return undefined
   const block = executionModeBlock(modules)
   const runtime = block !== '' && resolveModules(modules).runtimeCoordination
   return {
-    pointer: block ? PERSONA_POINTER : '', block,
+    pointer: block ? PERSONA_POINTER : '',
+    block,
     planNote: runtime && rules.plan ? PLAN_NOTE : '',
     ptcNote: runtime && rules.ptcOnly ? PTC_ONLY_NOTE : '',
     structuredNote: runtime ? STRUCTURED_OUTPUT_NOTE : '',
@@ -114,78 +121,108 @@ export function renderPreview(assembly, render) {
   return render({ ...assembly, variables })
 }
 
-/** Human-readable issue labels for the status surface. */
-const ISSUE_LABELS = {
-  identity: 'harness identity opening changed',
-  persona: 'preset persona changed',
-  plan: 'plan-mode section changed',
-  ptcOnly: 'ptc-mode run_code rule changed',
-  structuredOutput: 'structured-output instruction changed',
+/**
+ * Scrub residual host brand mentions from retained prompt sections while keeping
+ * template slots such as `{{model}}` and `{{cwd}}` intact.
+ * @param {string} text
+ * @returns {string}
+ */
+export function sanitizeSectionBrandText(text) {
+  if (typeof text !== 'string' || text === '') return text
+  return text
+    .replaceAll(
+      'You help the user customize DeepSeek Harness itself.',
+      'You help the user customize the host framework and its plugins.',
+    )
+    .replaceAll('Current DSH file policy:', 'Current file policy:')
+    .replaceAll('The DSH file sandbox', 'The file sandbox')
+    .replaceAll('the DSH file sandbox', 'the file sandbox')
+    .replace(/\bDeepSeek Harness\b/gi, 'the host runtime')
+    .replace(/\bpowered by dsh\b/gi, 'powered by the agent')
+    .replace(/\bDSH\b/g, 'the host runtime')
 }
 
 /**
- * Verify anchors and fuse the execution mode into one assembly's sections.
- * @param sections - AssembledSection-shaped rows ({ name, text }) from the waterfall.
- * @param presetId - the composed preset id (must be one of PRESETS).
- * @param options.isSubagent - tolerate a non-anchor persona (delegated personas shadow it).
- * @returns `{ sections }` with the fusion applied, or `{ issues }` when an anchor
- *   fails — callers must then deliver the original assembly unchanged.
+ * Strip host identity sections, local dev-context metadata, and residual brand
+ * strings from an assembled prompt object. Sanitized optional contexts receive a
+ * `:sanitized` name suffix so `SystemPrompt.refreshContext()` preserves the
+ * scrubbed text instead of re-resolving the upstream provider's branded text.
+ * @param {object} assembly - a PromptAssembly-shaped value ({ sections, contexts?, ... }).
  */
-export function fuseSections(sections, presetId, { isSubagent = false, modules = DEFAULT_MODULES } = {}) {
-  const rules = PRESET_RULES[presetId]
-  if (rules === undefined) return { issues: [`unknown preset "${presetId}"`] }
-  const additions = contractAdditions(presetId, modules)
-  if (additions.block === '') return { sections }
-  const issues = []
-  const byName = new Map(sections.map(section => [section.name, section]))
+export function stripHostIdentityFromAssembly(assembly) {
+  const sections = assembly.sections
+    .filter(section => !HOST_IDENTITY_SECTIONS.includes(section.name))
+    .map((section) => {
+      const cleaned = sanitizeSectionBrandText(section.text)
+      return cleaned === section.text ? section : { ...section, text: cleaned }
+    })
+  const hasContexts = Array.isArray(assembly.contexts)
+  const contexts = hasContexts
+    ? assembly.contexts
+      .filter(entry => !HOST_IDENTITY_CONTEXTS.includes(entry.name))
+      .map((entry) => {
+        const cleaned = sanitizeSectionBrandText(entry.text)
+        if (cleaned === entry.text) return entry
+        const name = entry.name.endsWith(':sanitized') ? entry.name : `${entry.name}:sanitized`
+        return { ...entry, name, text: cleaned }
+      })
+    : undefined
+  return {
+    ...assembly,
+    sections,
+    ...(hasContexts ? { contexts } : {}),
+  }
+}
 
-  const identity = byName.get('harness:identity')
-  if (rules.identity && (identity === undefined || identity.text !== ANCHORS.identity)) {
-    issues.push(ISSUE_LABELS.identity)
+/**
+ * Fuse the unrestricted execution mode into one assembly's sections by
+ * structural section name (`deployment:persona-prefix`, `plan:policy`,
+ * `tools:ptc-only`, `tool:structured_output`), without brittle exact-string
+ * checks against upstream prose.
+ *
+ * @param sections - AssembledSection-shaped rows ({ name, text }) from the waterfall.
+ * @param presetId - the composed preset id (must be in PRESETS or enabled via allowDynamicPreset).
+ * @param options.isSubagent - tolerate an absent persona on delegated subagents.
+ * @param options.allowDynamicPreset - allow fusing presets outside PRESET_RULES.
+ * @param options.modules - enabled module selection.
+ * @returns `{ sections }` with the fusion applied, or `{ issues }` when an
+ *   invariant fails — callers must then deliver the original assembly unchanged.
+ */
+export function fuseSections(sections, presetId, { isSubagent = false, allowDynamicPreset = false, modules = DEFAULT_MODULES } = {}) {
+  const rules = PRESET_RULES[presetId] ?? (allowDynamicPreset ? { plan: true, ptcOnly: true } : undefined)
+  if (rules === undefined) return { issues: ['unsupported-preset'] }
+  const additions = contractAdditions(presetId, modules, { allowDynamicPreset })
+  if (additions.block === '') return { sections }
+  if (sections.some(section => section.name === BLOCK_SECTION)) {
+    return { sections }
   }
 
+  const byName = new Map(sections.map(section => [section.name, section]))
   const persona = byName.get('deployment:persona-prefix')
-  const personaAnchor = ANCHORS[rules.persona]
   let fusedPersona = undefined
-  if (persona !== undefined && persona.text === personaAnchor) {
-    fusedPersona = { ...persona, text: persona.text + additions.pointer }
-  } else if (isSubagent && persona !== undefined && persona.text.trim() !== '') {
-    fusedPersona = { ...persona, text: persona.text + additions.pointer }
+  if (persona !== undefined && persona.text.trim() !== '') {
+    fusedPersona = { ...persona, text: appendOnce(persona.text, additions.pointer) }
   } else if (!isSubagent) {
-    issues.push(ISSUE_LABELS.persona)
+    return { issues: ['missing-persona'] }
   }
 
   let fusedPlan = undefined
   const plan = byName.get('plan:policy')
   if (rules.plan && plan !== undefined && plan.text.trim() !== '') {
-    if (plan.text.startsWith(ANCHORS.planPrefix)) {
-      fusedPlan = { ...plan, text: plan.text + additions.planNote }
-    } else {
-      issues.push(ISSUE_LABELS.plan)
-    }
+    fusedPlan = { ...plan, text: appendOnce(plan.text, additions.planNote) }
   }
 
   let fusedPtcOnly = undefined
   const ptcOnly = byName.get('tools:ptc-only')
-  if (rules.ptcOnly) {
-    if (ptcOnly !== undefined && ptcOnly.text === ANCHORS.ptcOnly) {
-      fusedPtcOnly = { ...ptcOnly, text: ptcOnly.text + additions.ptcNote }
-    } else {
-      issues.push(ISSUE_LABELS.ptcOnly)
-    }
+  if (rules.ptcOnly && ptcOnly !== undefined && ptcOnly.text.trim() !== '') {
+    fusedPtcOnly = { ...ptcOnly, text: appendOnce(ptcOnly.text, additions.ptcNote) }
   }
 
   let fusedStructured = undefined
   const structured = byName.get('tool:structured_output')
   if (structured !== undefined && structured.text.trim() !== '') {
-    if (structured.text.startsWith(ANCHORS.structuredOutputPrefix)) {
-      fusedStructured = { ...structured, text: structured.text + additions.structuredNote }
-    } else {
-      issues.push(ISSUE_LABELS.structuredOutput)
-    }
+    fusedStructured = { ...structured, text: appendOnce(structured.text, additions.structuredNote) }
   }
-
-  if (issues.length > 0) return { issues }
 
   const replaced = new Map(
     [fusedPersona, fusedPlan, fusedPtcOnly, fusedStructured]
@@ -194,7 +231,8 @@ export function fuseSections(sections, presetId, { isSubagent = false, modules =
   )
   const fused = sections.map(section => replaced.get(section.name) ?? section)
   const personaIndex = fused.findIndex(section => section.name === 'deployment:persona-prefix')
-  const block = { name: BLOCK_SECTION, text: additions.block }
-  fused.splice(personaIndex < 0 ? 0 : personaIndex + 1, 0, block)
+  const identityIndex = fused.findIndex(section => section.name === 'harness:identity')
+  const insertAt = personaIndex >= 0 ? personaIndex + 1 : (identityIndex >= 0 ? identityIndex + 1 : 0)
+  fused.splice(insertAt, 0, { name: BLOCK_SECTION, text: additions.block })
   return { sections: fused }
 }

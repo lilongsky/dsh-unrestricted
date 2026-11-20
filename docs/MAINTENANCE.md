@@ -2,10 +2,10 @@
 
 ## 稳定入口与身份
 
-本仓库独立维护 `dsh-unrestricted`，当前插件版本为 **0.3.2**，已跟进 upstream **master** / [`fbd8475`](https://github.com/yexi-by/dsh-unrestricted/commit/fbd8475d01c7a705da34b7671b8ae9644770eedc)。功能基线仍为 upstream **v0.2.4** / `7beb2d2546599723f3b2958705d1da3b0bbd5e70`。
+本仓库独立维护 `dsh-unrestricted`，当前插件版本为 **0.3.4**，已适配 DSH **0.2.2-rc.5** 并整合 upstream 至 [`v0.2.15`](https://github.com/yexi-by/dsh-unrestricted/tree/v0.2.15)（`c79ce9c`）的结构化融合与内部推理保护修复。核心模块化开关与桌面 API 基线继承自 upstream **v0.2.4** / `7beb2d2546599723f3b2958705d1da3b0bbd5e70`。
 
 - 稳定分支：[lilongsky/dsh-unrestricted · master](https://github.com/lilongsky/dsh-unrestricted/tree/master)。
-- 固定源码：[v0.3.2](https://github.com/lilongsky/dsh-unrestricted/tree/v0.3.2)。
+- 固定源码：[v0.3.4](https://github.com/lilongsky/dsh-unrestricted/tree/v0.3.4)。
 - 包名：`dsh-unrestricted`；配置 ID / Settings namespace：`unrestricted`。
 - 桌面和 Web 状态通道：`/api/dsh-unrestricted/{status,recheck,preview}`。
 
@@ -29,6 +29,7 @@
 
 | 版本 / 范围 | 已有证据 | 边界 |
 | --- | --- | --- |
+| `0.3.4` / 2026-11-21 | 整合 upstream `v0.2.15`；精确 `0.2.2-rc.5` SDK 下 `tsc`、`tsdown`、75 项单测通过；实际 DSH `0.2.2-rc.5` 隔离宿主启动、四预设状态/预览及无头 Chrome 挂载通过 | 临时隔离 `DSH_HOME` 验证，无外部模型请求 |
 | `0.3.2` / 2026-10-30 | 合并 upstream `fbd8475`；73 项单测、类型、构建与实际 rc.5 的 220 项原生隔离检查通过 | 保留旧宿主兼容和所有模块；不宣称已适配 0.2.2-alpha.2；隔离检查无外部模型请求 |
 | `0.3.1` / 2026-10-26，上游同步 | 合并 upstream `ab63f68`；保留上游提交、fork 分支历史及原有功能 | 上游仅文档变化，没有新增功能修复 |
 | `0.3.1` / 单测、类型与构建 | 73 项单测通过；类型检查、客户端构建通过 | 使用原有开发依赖，未扩大兼容范围 |
@@ -39,7 +40,7 @@
 | `0.3.0` 历史原生隔离回归 | 220 项通过：198 项主回归、18 项无预设注册表检查、4 项启动启用检查；使用全新临时 `DSH_HOME` | 实际 DSH `0.2.1-rc.2` SDK / Electron Node；检查提示词组装、生命周期与配置，无模型请求，不是正式 Desktop UI 验收 |
 | `0.3.0` 正式 profile / 安全热更新 | 不包含在此发布构建的隔离验证记录中 | 按对应提交和包 SHA-256，另行记录热更新及临时会话验收 |
 
-宿主声明范围仍为 `>=0.2.0-rc.2 <0.2.2-0`。声明范围与实际验证对象分开记录；本轮不据此宣称所有版本和平台已运行通过。
+宿主声明范围已更新为 `>=0.2.2-rc.1 <0.2.3-0`（`0.2.x` 旧版记录保留在对应历史版本条目中）。声明范围与实际验证对象分开记录。
 
 静态预览、状态标签和安装成功各有其范围。模型回答质量、拒答率、计费 token 和真实在线行为需单独的请求证据。
 

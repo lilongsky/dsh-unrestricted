@@ -84,13 +84,16 @@ test('usage follows the selected body characters', () => {
   assert.ok(executionModeBlock(LEAN_MODULES).length < EXECUTION_MODE_BLOCK.length)
 })
 
-test('default modules preserve upstream 0.2.4 body bytes and fingerprint', async () => {
+test('default modules preserve upstream 0.2.4 body bytes plus v0.2.14 internal reasoning block', async () => {
   const expected = JSON.parse(await readFile(new URL('./fixtures/upstream-0.2.4.json', import.meta.url)))
   const text = executionModeBlock(ALL_MODULES)
-  assert.equal(createHash('sha256').update(text, 'utf8').digest('hex'), expected.sha256)
-  assert.equal(text.length, expected.characters)
-  assert.equal(Buffer.byteLength(text), expected.bytes)
-  assert.equal(contractFingerprint(ALL_MODULES), expected.sha256.slice(0, 16))
+  const reasoningBlock = '\n\nInternal reasoning:\n- Before emitting any text or tool call on every step, always perform thorough, multi-step analytical reasoning and structural design in your internal thinking channel. Never skip or abbreviate internal thinking — even on follow-up steps, file writes, or tool calls.'
+  assert.ok(text.includes(reasoningBlock))
+  const withoutReasoning = text.replace(reasoningBlock, '')
+  assert.equal(createHash('sha256').update(withoutReasoning, 'utf8').digest('hex'), expected.sha256)
+  assert.equal(withoutReasoning.length, expected.characters)
+  assert.equal(Buffer.byteLength(withoutReasoning), expected.bytes)
+  assert.equal(contractFingerprint(ALL_MODULES), createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 16))
 })
 
 test('the fingerprint follows selected modules and returns after restoring them', () => {

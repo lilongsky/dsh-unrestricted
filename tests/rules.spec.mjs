@@ -11,8 +11,9 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  ANCHORS, BLOCK_SECTION, EXECUTION_MODE_BLOCK, PRESETS, contractAdditions,
-  fuseSections, fusedMinimalPrompt, renderPreview,
+  ANCHORS, BLOCK_SECTION, EXECUTION_MODE_BLOCK, HOST_IDENTITY_CONTEXTS, HOST_IDENTITY_SECTIONS,
+  PRESETS, contractAdditions, fuseSections, fusedMinimalPrompt, renderPreview,
+  sanitizeSectionBrandText, stripHostIdentityFromAssembly,
 } from '../src/rules.js'
 
 const FIXTURES = fileURLToPath(new URL('./fixtures/', import.meta.url))
@@ -119,47 +120,98 @@ test('fused output equals the original render plus only the documented fragments
   assert.ok(await originalOf('standard') === originalText)
 })
 
-test('tampered anchors refuse to fuse and name the failing rule', async () => {
+test('structural fusion adapts to 0.2.2-rc.5 cordis persona and refuses only missing persona or unknown preset', async () => {
   const sections = await sectionsOf('standard')
 
+  // Changed harness:identity or extended persona text still fuses structurally.
   const identity = sections.map(section =>
     section.name === 'harness:identity' ? { ...section, text: 'You are a different harness.' } : section)
-  assert.ok(fuseSections(identity, 'standard').issues.some(issue => issue.includes('identity')))
+  assert.equal(fuseSections(identity, 'standard').issues, undefined)
 
-  const persona = sections.map(section =>
-    section.name === 'deployment:persona-prefix' ? { ...section, text: 'You are someone else.' } : section)
-  const personaResult = fuseSections(persona, 'standard')
-  assert.ok(personaResult.issues.some(issue => issue.includes('persona')))
+  const cordisRc5 = (await sectionsOf('cordis')).map(section =>
+    section.name === 'deployment:persona-prefix'
+      ? { ...section, text: 'You are a coding agent powered by the {{model}} model.\nYou help the user customize DeepSeek Harness itself.' }
+      : section)
+  const cordisFused = fuseSections(cordisRc5, 'cordis')
+  assert.equal(cordisFused.issues, undefined)
+  assert.ok(cordisFused.sections.find(s => s.name === 'deployment:persona-prefix').text.includes('You help the user customize DeepSeek Harness itself.'))
+  assert.ok(cordisFused.sections.find(s => s.name === BLOCK_SECTION))
+
+  // Missing or empty persona fails for top-level presets; tolerated for delegated subagents.
+  const emptyPersona = sections.map(section =>
+    section.name === 'deployment:persona-prefix' ? { ...section, text: '   ' } : section)
+  assert.deepEqual(fuseSections(emptyPersona, 'standard').issues, ['missing-persona'])
   const missingPersona = sections.filter(section => section.name !== 'deployment:persona-prefix')
-  assert.ok(fuseSections(missingPersona, 'standard').issues.some(issue => issue.includes('persona')))
-  // A delegated child may carry its own persona: tolerated, still fused.
-  const tolerated = fuseSections(persona, 'standard', { isSubagent: true })
-  assert.equal(tolerated.issues, undefined)
+  assert.deepEqual(fuseSections(missingPersona, 'standard').issues, ['missing-persona'])
+  const subagentResult = fuseSections(missingPersona, 'standard', { isSubagent: true })
+  assert.equal(subagentResult.issues, undefined)
+  assert.equal(subagentResult.sections.findIndex(s => s.name === BLOCK_SECTION), 1)
 })
 
-test('plan-mode tampering is detected only when the section is active', async () => {
+test('plan-mode and ptc-only notes fuse structurally and remain idempotent', async () => {
   const off = await sectionsOf('standard')
-  const offTampered = off.map(section =>
-    section.name === 'plan:policy' ? { ...section, text: 'unexpected' } : section)
-  // plan:policy is empty while plan mode is off; a non-empty unknown text fails.
-  assert.ok(fuseSections(offTampered, 'standard').issues.some(issue => issue.includes('plan')))
+  const offExtended = off.map(section =>
+    section.name === 'plan:policy' ? { ...section, text: 'Custom plan guidance.' } : section)
+  const offFused = fuseSections(offExtended, 'standard')
+  assert.equal(offFused.issues, undefined)
+  assert.ok(offFused.sections.find(s => s.name === 'plan:policy').text.includes(contractAdditions('standard').planNote))
 
-  const on = await sectionsOf('standard-plan')
-  const onExtended = on.map(section =>
-    section.name === 'plan:policy' ? { ...section, text: `${ANCHORS.planPrefix} Extra guidance.` } : section)
-  // A text that keeps the anchor prefix still fuses; only a changed anchor fails.
-  assert.equal(fuseSections(onExtended, 'standard').issues, undefined)
+  // Re-running fuseSections on an already-fused assembly is a no-op.
+  const refused = fuseSections(offFused.sections, 'standard')
+  assert.deepEqual(refused.sections, offFused.sections)
+
+  const ptc = await sectionsOf('ptc')
+  const ptcUpdated = ptc.map(section =>
+    section.name === 'tools:ptc-only' ? { ...section, text: 'Updated PTC instruction.' } : section)
+  const ptcFused = fuseSections(ptcUpdated, 'ptc')
+  assert.equal(ptcFused.issues, undefined)
+  assert.ok(ptcFused.sections.find(s => s.name === 'tools:ptc-only').text.includes(contractAdditions('ptc').ptcNote))
 })
 
-test('ptc mode reports a changed run_code anchor', async () => {
-  const sections = await sectionsOf('ptc')
-  const tampered = sections.map(section =>
-    section.name === 'tools:ptc-only' ? { ...section, text: 'call whatever' } : section)
-  assert.ok(fuseSections(tampered, 'ptc').issues.some(issue => issue.includes('run_code')))
+test('unknown presets are refused unless allowDynamicPreset is enabled', async () => {
+  assert.deepEqual(fuseSections([], 'my-custom-preset').issues, ['unsupported-preset'])
+  const sections = await sectionsOf('standard')
+  const dynamic = fuseSections(sections, 'my-custom-preset', { allowDynamicPreset: true })
+  assert.equal(dynamic.issues, undefined)
+  assert.ok(dynamic.sections.some(s => s.name === BLOCK_SECTION))
 })
 
-test('unknown presets are refused', () => {
-  assert.ok(fuseSections([], 'my-custom-preset').issues[0].includes('unknown preset'))
+test('EXECUTION_MODE_BLOCK includes upstream v0.2.14 internal reasoning protection', () => {
+  assert.ok(EXECUTION_MODE_BLOCK.includes('Internal reasoning:'))
+  assert.ok(EXECUTION_MODE_BLOCK.includes('Never skip or abbreviate internal thinking'))
+})
+
+test('stripHostIdentityFromAssembly strips host sections, contexts, and residual DSH branding', async () => {
+  const sections = (await sectionsOf('cordis')).map(section =>
+    section.name === 'deployment:persona-prefix'
+      ? { ...section, text: 'You are a coding agent powered by the {{model}} model.\nYou help the user customize DeepSeek Harness itself.' }
+      : section)
+  const fused = fuseSections(sections, 'cordis')
+  const assembly = {
+    sections: [
+      ...fused.sections,
+      { name: 'harness:source', text: 'DSH checkout' },
+      { name: 'app:web-surface', text: 'DeepSeek Harness web' },
+    ],
+    contexts: [
+      { name: 'harness:source', text: 'local checkout' },
+      { name: 'app:web-surface', text: 'http://localhost' },
+      { name: 'env', text: 'The DSH file sandbox applies here.' },
+    ],
+  }
+  const stripped = stripHostIdentityFromAssembly(assembly)
+  for (const name of HOST_IDENTITY_SECTIONS) {
+    assert.ok(!stripped.sections.some(s => s.name === name), `section ${name} must be stripped`)
+  }
+  for (const name of HOST_IDENTITY_CONTEXTS) {
+    assert.ok(!stripped.contexts.some(c => c.name === name), `context ${name} must be stripped`)
+  }
+  const persona = stripped.sections.find(s => s.name === 'deployment:persona-prefix').text
+  assert.ok(persona.includes('You help the user customize the host framework and its plugins.'))
+  assert.ok(!/DeepSeek Harness|\bDSH\b/.test(persona))
+  const envCtx = stripped.contexts.find(c => c.name === 'env:sanitized')
+  assert.equal(envCtx.text, 'The file sandbox applies here.')
+  assert.equal(sanitizeSectionBrandText('Powered by dsh on DeepSeek Harness'), 'powered by the agent on the host runtime')
 })
 
 test('minimal fused prompt is persona + pointer + block, anchors intact', () => {

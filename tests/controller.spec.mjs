@@ -246,3 +246,17 @@ test('an older status failure cannot replace the current status or leave an erro
   assert.equal(view.message, undefined)
   assert.equal(view.busy, false)
 })
+
+test('stripHostIdentity switch persists its setting and clears cached previews', async () => {
+  const { face, writes, finishPreview } = controllerFixture()
+  await face.refresh()
+  const pending = face.loadPreview('standard')
+  finishPreview('branded preview')
+  await pending
+  assert.equal(face.hooks.view.getSnapshot().previews.standard.status, 'ready')
+  await face.setStripHostIdentity(true)
+  assert.deepEqual(writes, [{ field: 'stripHostIdentity', next: true }])
+  const view = face.hooks.view.getSnapshot()
+  assert.equal(view.stripHostIdentity, true)
+  assert.equal(view.previews.standard, undefined)
+})

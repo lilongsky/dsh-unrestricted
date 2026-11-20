@@ -1,8 +1,8 @@
 # 功能模块
 
-本 fork 的独立版本为 **0.3.2**，已合并上游至 [`fbd8475`](https://github.com/yexi-by/dsh-unrestricted/commit/fbd8475d01c7a705da34b7671b8ae9644770eedc)，保留 DSH 0.2.1 系列兼容及模块功能。稳定入口为 [master](https://github.com/lilongsky/dsh-unrestricted/tree/master)，固定 tag 为 [v0.3.2](https://github.com/lilongsky/dsh-unrestricted/tree/v0.3.2)。
+本 fork 的独立版本为 **0.3.4**，已适配 DSH `0.2.2-rc.5` 并吸收上游至 [`v0.2.15`](https://github.com/yexi-by/dsh-unrestricted/tree/v0.2.15)（`c79ce9c`）的修复，继续保留十个模块化开关及桌面公共 API 集成。稳定入口为 [master](https://github.com/lilongsky/dsh-unrestricted/tree/master)，固定 tag 为 [v0.3.4](https://github.com/lilongsky/dsh-unrestricted/tree/v0.3.4)。
 
-作者单份原始正文保持不变；界面提供中文和英文，不提供另一套提示词语言选择。包名 `dsh-unrestricted`、配置 ID 与 Settings namespace `unrestricted` 保持不变，旧模块字段继续读取。
+作者单份原始正文保持不变；界面提供中文和英文，不提供另一套提示词语言选择。包名 `dsh-unrestricted`、配置 ID 与 Settings namespace `unrestricted` 保持不变，旧模块字段继续读取。同时提供 `stripHostIdentity`（默认 `false`，关闭时不脱敏）与 `extraPresets`（默认 `[]`，附加动态预设支持）。
 
 ## 模块和快捷组
 
@@ -22,16 +22,16 @@
 「开启全部 / 开启通用 / 开启辅助」将相应组的字段原子设为 `true`，保留总开关和其余模块当前值；按钮不会关闭其他已选模块。
 `language` 是正文中的语言一致性规则，不是提示词语言选择。缺少模块字段的旧配置默认全部开启，以保留原有正文。
 
-关闭模块后，其正文不进入后续系统提示词。全部模块或总开关关闭时使用宿主原文。`runtimeCoordination` 同时控制插件附加的 Plan、PTC 和结构化报告说明，原生工具协议与审批条件继续生效。
+关闭模块后，其正文不进入后续系统提示词。全部模块或总开关关闭时使用宿主原文（除非单独开启 `stripHostIdentity`）。`runtimeCoordination` 同时控制插件附加的 Plan、PTC 和结构化报告说明，原生工具协议与审批条件继续生效。
 
 ## 正文用量与指纹
 
-Upstream 0.2.4 没有修改 0.2.3 的 `EXECUTION_MODE_BLOCK`。全选正文为 **10,246 字符 / 10,418 UTF-8 字节**；仅开启 `delivery` 为 **1,967 字符**，正文字符数减少约 **80.8%**。这是静态正文统计，不是计费 token 或整份模型请求的统计。
+自 `0.3.4` 起（同步上游 `v0.2.14` 内部推理防护段落），全选正文为 **10,534 字符 / 10,708 UTF-8 字节**；仅开启 `delivery` 为 **2,255 字符**，正文字符数减少约 **78.6%**。这是静态正文统计，不是计费 token 或整份模型请求的统计。
 
-所选模块正文 SHA-256 的前 16 位显示在面板中。全选指纹为 `69d74c40bede59b2`，完整 hash 为：
+所选模块正文 SHA-256 的前 16 位显示在面板中。全选指纹为 `d8f436255a64571d`，完整 hash 为：
 
 ```text
-69d74c40bede59b272c7a9f6e2b680cf151c603b9c6c9f818161cf1d693e7c61
+d8f436255a64571d0a411f377d3924bdd0bec88021db64e42e77e6b40d29f76b
 ```
 
 完整预览还包含原生协议、环境和模式附注，正文指纹不表示完整请求的 hash。正文与指纹来自同一份配置快照；迟到的旧预览不会覆盖更新的选择。

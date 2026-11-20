@@ -51,6 +51,8 @@ const GROUP_ROWS: ReadonlyArray<{ id: ModuleGroup; labelKey: UnrestrictedLocaleK
 
 /** Known host invariants are localized; dynamic errors remain verbatim. */
 const ISSUE_LOCALE_KEYS: Readonly<Record<string, UnrestrictedLocaleKey>> = {
+  'missing-persona': 'issuePersona',
+  'unsupported-preset': 'issueUnsupportedPreset',
   'harness identity opening changed': 'issueIdentity',
   'preset persona changed': 'issuePersona',
   'plan-mode section changed': 'issuePlan',
@@ -113,6 +115,9 @@ export function UnrestrictedCard(props: UnrestrictedCardProps) {
         <span className="dsh-unrestricted-summaryText">
           <span className="dsh-unrestricted-title" role="heading" aria-level={3}>{t('title')}</span>
           <span className="dsh-unrestricted-summaryStatus" data-state={summaryState}>{t(summaryKey)}</span>
+          {view.settingsStatus === 'ready' && view.stripHostIdentity && (
+            <span className="dsh-unrestricted-summaryStatus">{t('stripHostBadge')}</span>
+          )}
         </span>
       </summary>
       <div className="dsh-unrestricted-content">
@@ -126,6 +131,16 @@ export function UnrestrictedCard(props: UnrestrictedCardProps) {
           />
           <span>{t('toggle')}</span>
         </label>
+        <label className="dsh-unrestricted-toggle">
+          <input
+            type="checkbox"
+            checked={view.stripHostIdentity}
+            disabled={!view.writable || view.settingsStatus !== 'ready' || view.busy}
+            onChange={(event) => { void props.setStripHostIdentity(event.target.checked) }}
+          />
+          <span>{t('stripHostToggle')}</span>
+        </label>
+        <p className="dsh-unrestricted-note">{t('stripHostDesc')}</p>
         {view.settingsStatus === 'unavailable' && (
           <p className="dsh-unrestricted-note">{t('settingsUnavailable')}</p>
         )}
