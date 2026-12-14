@@ -1,8 +1,8 @@
 {
   "name": "dsh-unrestricted",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "private": true,
-  "description": "Independently maintained modular prompt controls for DeepSeek Harness, based on upstream 0.2.4 with public Desktop API integration",
+  "description": "Independently maintained modular prompt controls for DeepSeek Harness, with custom prompt editing, chat preset fusion, and public Desktop API integration",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -56,29 +56,29 @@
   },
   "devDependencies": {
     "@types/node": "^22.20.1",
-    "@types/react": "~18.3.1",
-    "@types/react-dom": "^18.3.0",
-    "react": "^18.2.0",
-    "react-dom": "^18.2.0",
+    "@types/react": "~19.3.2",
+    "@types/react-dom": "~19.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "tsdown": "^0.22.2",
     "typescript": "^5.6.0",
-    "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/schemastery": "3.19.0",
-    "@deepseek-ai/dsh-client-ui-slots": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-client-locale": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-client-ui-settings": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-client-ui-renderer": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-client-ui-plugin-manager": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-client-connection": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-api-remotes": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-scope": "0.2.2-rc.5"
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/schemastery": "3.20.0",
+    "@deepseek-ai/dsh-client-ui-slots": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-locale": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-settings": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-renderer": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-plugin-manager": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-api-remotes": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-scope": "0.3.0-rc.2"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.1.0",
     "@deepseek-ai/schemastery": "^3.19.0",
-    "@deepseek-ai/dsh-system-prompt": ">=0.2.2-rc.1 <0.2.3-0",
-    "@deepseek-ai/dsh-scope": ">=0.2.2-rc.1 <0.2.3-0"
+    "@deepseek-ai/dsh-system-prompt": ">=0.2.2-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-scope": ">=0.2.2-rc.1 <0.4.0-0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {
@@ -95,6 +95,6 @@
     }
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.1 <0.2.3-0"
+    "dsh": ">=0.2.2-rc.1 <0.4.0-0"
   }
 }

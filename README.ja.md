@@ -2,21 +2,21 @@
 
 [简体中文](./README.md) | [English](./README.en.md) | **日本語**
 
-[upstream v0.2.4](https://github.com/yexi-by/dsh-unrestricted/tree/v0.2.4) を基にした独立保守版です。プラグインのバージョンは **0.3.4**。作者の単一プロンプト本文を保ち、10 個の機能スイッチ、グループボタン、選択した本文の指紋、Desktop 用の公開 API 連携を保守し、DSH `0.2.2-rc.5` に対応しています。
+[upstream v0.2.4](https://github.com/yexi-by/dsh-unrestricted/tree/v0.2.4) を基にした独立保守版です。プラグインのバージョンは **0.3.5**。作者の単一プロンプト本文を保ち、10 個の機能スイッチ、グループボタン、選択した本文の指紋、プロンプト自由編集、Desktop 用の公開 API 連携を保守し、DSH `0.3.0-rc.2`（`>=0.2.2-rc.1 <0.4.0-0`）に対応しています。
 
-安定版の入口は [master](https://github.com/lilongsky/dsh-unrestricted/tree/master)、固定版は [v0.3.4](https://github.com/lilongsky/dsh-unrestricted/tree/v0.3.4) です。これはプラグインの版であり、DSH 本体の版ではありません。
+安定版の入口は [master](https://github.com/lilongsky/dsh-unrestricted/tree/master)、固定版は [v0.3.5](https://github.com/lilongsky/dsh-unrestricted/tree/v0.3.5) です。これはプラグインの版であり、DSH 本体の版ではありません。
 
 ## 保守方針
 
 上流は単一の本文と全体スイッチを中心とする軽量な構成です。本 fork は、その基盤の上で機能別の選択と Desktop 連携を保守します。[PR #6](https://github.com/yexi-by/dsh-unrestricted/pull/6) は終了しており、今後のリリースはこのリポジトリで独立して行い、必要な上流修正を引き続き取り込みます。
 
-0.3.4 は上流の [`v0.2.15`](https://github.com/yexi-by/dsh-unrestricted/tree/v0.2.15)（`c79ce9c`）までの修正を取り込み、DSH `0.2.2-rc.5` を検証しました。セクション名に基づく構造的な結合で更新後の `cordis` persona 文面に対応し、内部推論保護段落、初期値オフの `stripHostIdentity`（ホストブランド表記の非表示）および `extraPresets`（動的プリセット対応）、スタイル解除のクリーンアップを追加しています。10 個のモジュールと Desktop API は従来どおり維持します。[保守説明](./docs/MAINTENANCE.md) と [変更履歴](./CHANGELOG.md) を参照してください。
+0.3.5 は上流の [`v0.2.19`](https://github.com/yexi-by/dsh-unrestricted/tree/v0.2.19)（`6380eea`）までの修正を取り込み、DSH `0.3.0-rc.2` を検証しました。`engines.dsh` と `peerDependencies` を `<0.4.0-0` に拡張し、挿入される `unrestricted:execution-mode` 段落に有限数値 `order` と `interpolate: false` を付与し、DSH `0.2.3+` ツールレジストリ（`tools.get` / `ToolStep.capture`）、React 19、`chat` プリセット融合、中国語ブランド表記の除去、カスタムプロンプト自由編集に対応しています。10 個のモジュールと Desktop API は従来どおり維持します。[保守説明](./docs/MAINTENANCE.md) と [変更履歴](./CHANGELOG.md) を参照してください。
 
 ## 機能
 
 - 10 個の機能を個別に切り替えられます。古い設定にモジュール項目がない場合は、従来どおり全文を有効とします。
 - 全部・汎用・補助の有効化ボタンは、ネイティブ Settings の 1 回のトランザクションで対象項目を有効にします。総合スイッチと対象外のモジュール値は保持します。
-- Standard、PTC、Cordis、Minimal、Plan、サブエージェントのツールプロトコルと権限境界を維持します。Minimal のカスタム persona と構造化レポート指示にも対応します。
+- Standard、Chat、PTC、Cordis、Minimal、Plan、サブエージェントのツールプロトコルと権限境界を維持します。Minimal/Chat のカスタム persona と構造化レポート指示にも対応します。
 - 組み立てのたびにネイティブのアンカーを確認し、不一致なら元のホストプロンプトを保ちます。カードには状態、再確認、プレビュー、選択本文の SHA-256 指紋を表示します。
 - Web と Desktop は同じ `/api/dsh-unrestricted/*` の完全一致ルートを使い、ホストの認証と owner Peer の確認を通ります。
 
@@ -31,10 +31,10 @@
 ### Web profile
 
 ```sh
-dsh plugin --profile web add github:lilongsky/dsh-unrestricted#v0.3.4 --ignore-scripts
+dsh plugin --profile web add github:lilongsky/dsh-unrestricted#v0.3.5 --ignore-scripts
 ```
 
-安定ブランチに追従する場合は `#v0.3.4` を `#master` に変更します。
+安定ブランチに追従する場合は `#v0.3.5` を `#master` に変更します。
 
 ### Desktop profile
 
@@ -42,14 +42,14 @@ dsh plugin --profile web add github:lilongsky/dsh-unrestricted#v0.3.4 --ignore-s
 
 ```sh
 "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" \
-  plugin --profile desktop add github:lilongsky/dsh-unrestricted#v0.3.4 --ignore-scripts
+  plugin --profile desktop add github:lilongsky/dsh-unrestricted#v0.3.5 --ignore-scripts
 ```
 
 Windows の標準インストール先の例：
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd" `
-  plugin --profile desktop add github:lilongsky/dsh-unrestricted#v0.3.4 --ignore-scripts
+  plugin --profile desktop add github:lilongsky/dsh-unrestricted#v0.3.5 --ignore-scripts
 ```
 
 Desktop は Windows と macOS に対応します。別の場所にインストールした場合はアプリのパスを置き換えてください。更新時も同じ `add` コマンドを使い、稼働中のホストの手順に従ってアイドル時間帯を確認します。
@@ -69,7 +69,7 @@ Desktop は Windows と macOS に対応します。別の場所にインスト�
 ### ローカルビルド
 
 ```sh
-git clone --branch v0.3.4 https://github.com/lilongsky/dsh-unrestricted.git
+git clone --branch v0.3.5 https://github.com/lilongsky/dsh-unrestricted.git
 cd dsh-unrestricted
 npm ci --ignore-scripts
 npm test
@@ -81,7 +81,7 @@ npm pack
 作成したパッケージを確認した後、目的の profile の CLI で同名の tarball を導入できます。
 
 ```sh
-dsh plugin --profile web add "dsh-unrestricted@file:/absolute/path/dsh-unrestricted-0.3.4.tgz" --ignore-scripts
+dsh plugin --profile web add "dsh-unrestricted@file:/absolute/path/dsh-unrestricted-0.3.5.tgz" --ignore-scripts
 ```
 
 ## 使い方
@@ -94,9 +94,9 @@ dsh plugin --profile web add "dsh-unrestricted@file:/absolute/path/dsh-unrestric
 
 ## 検証範囲
 
-`package.json` の宣言範囲は `>=0.2.2-rc.1 <0.2.3-0` です。今回のビルドと隔離検証は実際の macOS Desktop に同梱される DSH `0.2.2-rc.5` のランタイムおよび SDK を対象としています。実施状況は[保守説明](./docs/MAINTENANCE.md#验证记录)に記録します。
+`package.json` の宣言範囲は `>=0.2.2-rc.1 <0.4.0-0` です。今回のビルドと隔離検証は実際の macOS Desktop に同梱される DSH `0.3.0-rc.2` のランタイムおよび SDK を対象としています。実施状況は[保守説明](./docs/MAINTENANCE.md#验证记录)に記録します。
 
-`0.2.3-modular.2` には、2026-10-18 の隔離ホスト検証と macOS Desktop の状態表示、4 モードの静的プレビュー、再確認の受け入れ記録があります。これは旧版の履歴であり、0.3.4 のオンラインモデル受け入れ結果としては扱いません。回答品質、拒否率、課金 token、4 モードすべてのオンライン実行には、それぞれ実際の要求による検証が必要です。
+`0.2.3-modular.2` には、2026-10-18 の隔離ホスト検証と macOS Desktop の状態表示、4 モードの静的プレビュー、再確認の受け入れ記録があります。これは旧版の履歴であり、0.3.5 のオンラインモデル受け入れ結果としては扱いません。回答品質、拒否率、課金 token、各モードのオンライン実行には、それぞれ実際の要求による検証が必要です。
 
 ## ライセンスと謝辞
 

@@ -17,6 +17,7 @@ import { MODULE_IDS, MODULE_GROUPS, DEFAULT_MODULES, resolveModules, type Module
 export interface UnrestrictedSettings extends Partial<ModuleSettings> {
   enabled?: boolean
   stripHostIdentity?: boolean
+  customPrompt?: string
 }
 
 /** Per-preset fusion state reported by the host half. */
@@ -29,6 +30,12 @@ export interface UnrestrictedModeState {
 export interface UnrestrictedStatus {
   enabled: boolean
   stripHostIdentity?: boolean
+  /** Persisted custom execution-mode prompt override, empty when using built-in modules. */
+  customPrompt?: string
+  /** Default modular execution-mode prompt text owned by the host half. */
+  defaultPrompt?: string
+  /** Whether a non-default custom execution-mode prompt is currently active. */
+  isCustomPrompt?: boolean
   version?: string
   contract: string
   modes: Record<string, UnrestrictedModeState>
@@ -66,6 +73,12 @@ export interface UnrestrictedViewSnapshot {
   enabled: boolean
   /** Persisted host-brand stripping option. */
   stripHostIdentity: boolean
+  /** Persisted custom prompt override (LF-normalized); empty when using built-in modules. */
+  customPrompt: string
+  /** Built-in modular execution-mode prompt text returned by the host status RPC. */
+  defaultPrompt: string
+  /** Whether a custom execution-mode prompt is currently overriding the default. */
+  isCustomPrompt: boolean
   modules: ModuleSettings
   /** Whether the Host document accepts writes. */
   writable: boolean
@@ -100,6 +113,10 @@ export interface UnrestrictedCardInjected {
   setEnabled: (enabled: boolean) => Promise<void>
   /** Persist host-brand stripping independently of the main toggle. */
   setStripHostIdentity: (strip: boolean) => Promise<void>
+  /** Persist a user-edited execution-mode prompt (clears override when blank or equal to default). */
+  setCustomPrompt: (prompt: string) => Promise<boolean>
+  /** Clear any custom prompt override and restore the modular default. */
+  resetCustomPrompt: () => Promise<boolean>
   setModule: (id: ModuleId, enabled: boolean) => Promise<void>
   /** Open one group in a single native mutation, preserving every other choice. */
   enableModules: (group: EnableGroup) => Promise<void>
@@ -114,6 +131,11 @@ export interface UnrestrictedCardInjected {
 const RPC_CHANNEL = '/api'
 const RPC_NAMESPACE = 'dsh-unrestricted'
 const SETTINGS_NS = 'unrestricted'
+
+/** Normalize line endings so YAML/browser values compare identically across OSes. */
+function normalizePromptText(value: unknown): string {
+  return typeof value === 'string' ? value.replace(/\r\n?/g, '\n') : ''
+}
 
 /** Human-readable error text for the banner. */
 function messageOf(error: unknown): string {
@@ -132,6 +154,9 @@ export function createUnrestrictedController(ctx: Context) {
   let snapshot: UnrestrictedViewSnapshot = {
     enabled: false,
     stripHostIdentity: false,
+    customPrompt: '',
+    defaultPrompt: '',
+    isCustomPrompt: false,
     modules: { ...DEFAULT_MODULES },
     writable: false,
     settingsStatus: 'loading',
@@ -156,14 +181,21 @@ export function createUnrestrictedController(ctx: Context) {
     const settingsSnapshot = settings.getSnapshot()
     const enabled = settingsSnapshot.value?.enabled === true
     const stripHostIdentity = settingsSnapshot.value?.stripHostIdentity === true
+    const customPrompt = normalizePromptText(settingsSnapshot.value?.customPrompt)
+    const defaultPrompt = normalizePromptText(snapshot.status?.defaultPrompt)
+    const isCustomPrompt = customPrompt.trim() !== '' && (defaultPrompt === '' || customPrompt !== defaultPrompt)
     const modules = resolveModules(settingsSnapshot.value)
     const changed = enabled !== snapshot.enabled
       || stripHostIdentity !== snapshot.stripHostIdentity
+      || customPrompt !== snapshot.customPrompt
       || MODULE_IDS.some(id => modules[id] !== snapshot.modules[id])
     if (changed) previewRequests.clear()
     snapshot = {
       enabled,
       stripHostIdentity,
+      customPrompt,
+      defaultPrompt,
+      isCustomPrompt,
       modules,
       writable: settingsSnapshot.writable,
       settingsStatus: settingsSnapshot.status,
@@ -214,18 +246,44 @@ export function createUnrestrictedController(ctx: Context) {
   const refresh = () => readStatus('status')
   const recheck = () => readStatus('recheck')
 
-  function setField(field: 'enabled' | 'stripHostIdentity' | ModuleId, value: boolean): Promise<void> {
-    return whileBusy(async () => {
-      const accepted = await settings.set(field, value)
+  async function setField(field: 'enabled' | 'stripHostIdentity' | 'customPrompt' | ModuleId, value: boolean | string): Promise<boolean> {
+    let accepted = false
+    await whileBusy(async () => {
+      accepted = (await settings.set(field, value)) !== false
       if (!accepted) throw new Error('Setting was not saved')
       publish()
       await refresh()
     })
+    return accepted
   }
 
-  const setEnabled = (enabled: boolean) => setField('enabled', enabled)
-  const setStripHostIdentity = (strip: boolean) => setField('stripHostIdentity', strip)
-  const setModule = (id: ModuleId, enabled: boolean) => setField(id, enabled)
+  async function clearCustomPrompt(): Promise<boolean> {
+    let accepted = false
+    await whileBusy(async () => {
+      const formWithUnset = settings as typeof settings & { unset?: (field: string) => Promise<boolean> }
+      const result = typeof formWithUnset.unset === 'function'
+        ? await formWithUnset.unset('customPrompt')
+        : await settings.set('customPrompt', '')
+      accepted = result !== false
+      if (!accepted) throw new Error('Setting was not saved')
+      publish()
+      await refresh()
+    })
+    return accepted
+  }
+
+  const setEnabled = async (enabled: boolean): Promise<void> => { await setField('enabled', enabled) }
+  const setStripHostIdentity = async (strip: boolean): Promise<void> => { await setField('stripHostIdentity', strip) }
+  const setModule = async (id: ModuleId, enabled: boolean): Promise<void> => { await setField(id, enabled) }
+  const setCustomPrompt = (prompt: string): Promise<boolean> => {
+    const normalized = normalizePromptText(prompt)
+    const defaultPrompt = normalizePromptText(snapshot.status?.defaultPrompt)
+    if (normalized.trim() === '' || (defaultPrompt !== '' && normalized === defaultPrompt)) {
+      return clearCustomPrompt()
+    }
+    return setField('customPrompt', normalized)
+  }
+  const resetCustomPrompt = (): Promise<boolean> => clearCustomPrompt()
 
   function enableModules(group: EnableGroup): Promise<void> {
     return whileBusy(async () => {
@@ -284,7 +342,7 @@ export function createUnrestrictedController(ctx: Context) {
   void refresh()
   return {
     face: (): UnrestrictedCardInjected => ({
-      hooks: { view }, setEnabled, setStripHostIdentity, setModule, enableModules, recheck, refresh, loadPreview,
+      hooks: { view }, setEnabled, setStripHostIdentity, setCustomPrompt, resetCustomPrompt, setModule, enableModules, recheck, refresh, loadPreview,
     }),
   }
 }

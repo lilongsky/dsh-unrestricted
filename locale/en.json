@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Unrestricted mode",
-    "description": "Choose functions independently and inspect prompt size and previews."
+    "description": "Choose functions independently, customize the execution prompt, and inspect preset status and previews."
   }
 }

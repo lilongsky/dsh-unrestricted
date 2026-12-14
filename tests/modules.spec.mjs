@@ -110,3 +110,16 @@ test('minimal structured reports preserve the native schema protocol', () => {
   const selected = fusedMinimalPrompt({ ...ALL_MODULES, runtimeCoordination: false }, ANCHORS.structuredOutputFull)
   assert.ok(selected.endsWith(ANCHORS.structuredOutputFull))
 })
+
+test('customPrompt overrides the modular block and restores modular selection when cleared', () => {
+  const custom = fuseSections(fixtures[0].sections, 'standard', {
+    modules: LEAN_MODULES,
+    customPrompt: 'User custom rules',
+  })
+  assert.equal(custom.sections.find(s => s.name === 'unrestricted:execution-mode').text, 'User custom rules')
+  const restored = fuseSections(fixtures[0].sections, 'standard', {
+    modules: LEAN_MODULES,
+    customPrompt: '',
+  })
+  assert.equal(restored.sections.find(s => s.name === 'unrestricted:execution-mode').text, executionModeBlock(LEAN_MODULES))
+})

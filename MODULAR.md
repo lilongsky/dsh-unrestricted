@@ -1,8 +1,8 @@
 # 功能模块
 
-本 fork 的独立版本为 **0.3.4**，已适配 DSH `0.2.2-rc.5` 并吸收上游至 [`v0.2.15`](https://github.com/yexi-by/dsh-unrestricted/tree/v0.2.15)（`c79ce9c`）的修复，继续保留十个模块化开关及桌面公共 API 集成。稳定入口为 [master](https://github.com/lilongsky/dsh-unrestricted/tree/master)，固定 tag 为 [v0.3.4](https://github.com/lilongsky/dsh-unrestricted/tree/v0.3.4)。
+本 fork 的独立版本为 **0.3.5**，已适配 DSH `0.3.0-rc.2`（`>=0.2.2-rc.1 <0.4.0-0`）并吸收上游至 [`v0.2.19`](https://github.com/yexi-by/dsh-unrestricted/tree/v0.2.19)（`6380eea`）的修复，继续保留十个模块化开关及桌面公共 API 集成。稳定入口为 [master](https://github.com/lilongsky/dsh-unrestricted/tree/master)，固定 tag 为 [v0.3.5](https://github.com/lilongsky/dsh-unrestricted/tree/v0.3.5)。
 
-作者单份原始正文保持不变；界面提供中文和英文，不提供另一套提示词语言选择。包名 `dsh-unrestricted`、配置 ID 与 Settings namespace `unrestricted` 保持不变，旧模块字段继续读取。同时提供 `stripHostIdentity`（默认 `false`，关闭时不脱敏）与 `extraPresets`（默认 `[]`，附加动态预设支持）。
+作者单份原始正文保持不变；界面提供中文和英文，不提供另一套提示词语言选择。包名 `dsh-unrestricted`、配置 ID 与 Settings namespace `unrestricted` 保持不变，旧模块字段继续读取。同时提供 `stripHostIdentity`（默认 `false`，关闭时不脱敏）、`customPrompt`（默认 `''`，空值时回退到下方十个模块开关的组合正文）与 `extraPresets`（默认 `[]`，附加动态预设支持）。
 
 ## 模块和快捷组
 

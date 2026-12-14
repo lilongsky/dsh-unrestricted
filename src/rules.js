@@ -9,10 +9,12 @@ import { createHash } from 'node:crypto'
 import { executionModeBlock } from './prompt-modules.js'
 import { ALL_MODULES, DEFAULT_MODULES, resolveModules } from './module-config.js'
 
-/** Reference texts for minimal complete persona and structured-output subagents. */
+/** Reference texts for complete-persona presets and structured-output subagents. */
 export const ANCHORS = {
   identity: 'You are an AI agent powered by DeepSeek Harness.',
   personaStandard: 'You are a coding agent powered by the {{model}} model.',
+  personaChat: '该助手为DeepSeek，由深度求索公司创造。',
+  neutralChatPersona: '你是一个乐于助人的 AI 助手。',
   personaMinimal: 'You are a helpful software engineer assistant.',
   planPrefix: 'You are in plan mode. Stay in plan mode until ',
   ptcOnly: '`run_code` is the only tool you can call directly — a tool call naming any other tool fails. Reach every tool the SDK declares below from inside the program.',
@@ -20,15 +22,30 @@ export const ANCHORS = {
   structuredOutputFull: 'When you have your final answer, you MUST report it by calling the `structured_output` tool with arguments matching its parameter schema exactly. Do not finish with a plain text answer: only the tool call counts as your result.',
 }
 
-/** Preset ids this plugin knows how to fuse; anything else passes through untouched unless enabled via extraPresets. */
-export const PRESETS = ['standard', 'ptc', 'cordis', 'minimal']
+/** Built-in preset ids this plugin knows how to fuse (in host display order). */
+export const PRESETS = ['standard', 'chat', 'ptc', 'cordis', 'minimal']
 
-/** Per-preset fusion shape: which optional mode-specific boundary notes apply. */
+/** Built-in preset ids for legacy hosts without the chat preset or rosterless profiles. */
+export const LEGACY_PRESETS = ['standard', 'ptc', 'cordis', 'minimal']
+
+/** Per-preset fusion shape: which optional mode-specific boundary notes apply, and whether it uses a complete persona. */
 export const PRESET_RULES = {
-  standard: { plan: true, ptcOnly: false },
-  ptc: { plan: true, ptcOnly: true },
-  cordis: { plan: true, ptcOnly: false },
-  minimal: { plan: false, ptcOnly: false },
+  standard: { plan: true, ptcOnly: false, complete: false },
+  chat: { plan: false, ptcOnly: false, complete: true },
+  ptc: { plan: true, ptcOnly: true, complete: false },
+  cordis: { plan: true, ptcOnly: false, complete: false },
+  minimal: { plan: false, ptcOnly: false, complete: true },
+}
+
+/** Whether a preset uses a `complete: true` persona that requires a scoped shadow override. */
+export function isCompletePreset(presetId) {
+  return PRESET_RULES[presetId]?.complete === true
+}
+
+/** Built-in default persona text for a complete-persona preset. */
+export function defaultCompletePersona(presetId) {
+  if (presetId === 'chat') return ANCHORS.personaChat
+  return ANCHORS.personaMinimal
 }
 
 /** Section the fusion adds; sits directly behind the persona, ahead of plan and tool guidance. */
@@ -67,26 +84,54 @@ function appendOnce(text, addition) {
   return text + addition
 }
 
-/** The selected execution body fingerprint. */
-export function contractFingerprint(modules = DEFAULT_MODULES) {
-  return createHash('sha256').update(executionModeBlock(modules), 'utf8').digest('hex').slice(0, 16)
+/** Normalize line endings so YAML and browser edits compare identically across platforms. */
+export function normalizePromptText(text) {
+  return typeof text === 'string' ? text.replace(/\r\n?/g, '\n') : ''
 }
 
-/** Fused Minimal persona, preserving an optional original structured-report instruction. */
-export function fusedMinimalPrompt(modules = DEFAULT_MODULES, structuredText = '') {
-  const block = executionModeBlock(modules)
-  const base = ANCHORS.personaMinimal + (block ? PERSONA_POINTER + '\n\n' + block : '')
+/**
+ * Resolve the effective execution-mode block from selected modules and an
+ * optional user override. Blank or whitespace-only overrides fall back to the
+ * modular execution-mode block.
+ */
+export function resolveExecutionModeBlock(modules = DEFAULT_MODULES, customPrompt = '') {
+  const normalized = normalizePromptText(customPrompt)
+  return normalized.trim() === '' ? executionModeBlock(modules) : normalized
+}
+
+/** The selected execution body fingerprint (or custom prompt fingerprint when active). */
+export function contractFingerprint(modules = DEFAULT_MODULES, customPrompt = '') {
+  return createHash('sha256').update(resolveExecutionModeBlock(modules, customPrompt), 'utf8').digest('hex').slice(0, 16)
+}
+
+/** Fused complete-persona prompt (`minimal` / `chat`), preserving optional structured-report instructions. */
+export function fusedCompletePrompt(basePersona, modules = DEFAULT_MODULES, structuredText = '', customPrompt = '') {
+  const persona = typeof basePersona === 'string' && basePersona.trim() !== ''
+    ? basePersona.trim()
+    : ANCHORS.personaMinimal
+  const block = resolveExecutionModeBlock(modules, customPrompt)
+  const base = block ? appendOnce(persona, PERSONA_POINTER) + '\n\n' + block : persona
   const trimmed = structuredText.trim()
   if (trimmed === '') return base
   const note = block && resolveModules(modules).runtimeCoordination ? STRUCTURED_OUTPUT_NOTE : ''
   return base + '\n\n' + (trimmed.startsWith(ANCHORS.structuredOutputPrefix) ? appendOnce(trimmed, note) : trimmed)
 }
 
+/** Fused Minimal persona, preserving an optional original structured-report instruction. */
+export function fusedMinimalPrompt(modules = DEFAULT_MODULES, structuredText = '', customPrompt = '', basePersona = ANCHORS.personaMinimal) {
+  return fusedCompletePrompt(basePersona, modules, structuredText, customPrompt)
+}
+
+/** Fused Chat persona, preserving an optional original structured-report instruction. */
+export function fusedChatPrompt(modules = DEFAULT_MODULES, structuredText = '', customPrompt = '', basePersona = ANCHORS.personaChat) {
+  return fusedCompletePrompt(basePersona, modules, structuredText, customPrompt)
+}
+
 /** The exact bytes this plugin appends for one preset (used by preview and checks). */
-export function contractAdditions(presetId, modules = DEFAULT_MODULES, { allowDynamicPreset = false } = {}) {
+export function contractAdditions(presetId, modules = DEFAULT_MODULES, { allowDynamicPreset = false, customPrompt = '' } = {}) {
   const rules = PRESET_RULES[presetId] ?? (allowDynamicPreset ? { plan: true, ptcOnly: true } : undefined)
   if (rules === undefined) return undefined
-  const block = executionModeBlock(modules)
+  const block = resolveExecutionModeBlock(modules, customPrompt)
   const runtime = block !== '' && resolveModules(modules).runtimeCoordination
   return {
     pointer: block ? PERSONA_POINTER : '',
@@ -122,8 +167,9 @@ export function renderPreview(assembly, render) {
 }
 
 /**
- * Scrub residual host brand mentions from retained prompt sections while keeping
- * template slots such as `{{model}}` and `{{cwd}}` intact.
+ * Scrub residual host brand mentions (both English DSH/DeepSeek Harness and
+ * Chinese DeepSeek declarations in Chat mode) from retained prompt sections
+ * while keeping template slots (`{{model}}`, `{{cwd}}`) and model IDs intact.
  * @param {string} text
  * @returns {string}
  */
@@ -137,9 +183,13 @@ export function sanitizeSectionBrandText(text) {
     .replaceAll('Current DSH file policy:', 'Current file policy:')
     .replaceAll('The DSH file sandbox', 'The file sandbox')
     .replaceAll('the DSH file sandbox', 'the file sandbox')
+    .replace(/该助手为\s*DeepSeek\s*[，,]\s*由深度求索公司创造[。.]?/gi, ANCHORS.neutralChatPersona)
+    .replace(/由深度求索(?:公司)?(?:创造|开发|研发|打造|提供)/g, '由通用 AI 平台提供')
+    .replace(/深度求索(?:公司)?/g, '通用 AI 平台')
     .replace(/\bDeepSeek Harness\b/gi, 'the host runtime')
     .replace(/\bpowered by dsh\b/gi, 'powered by the agent')
     .replace(/\bDSH\b/g, 'the host runtime')
+    .replace(/(?<![A-Za-z0-9_-])DeepSeek(?![A-Za-z0-9_-])/gi, 'AI 助手')
 }
 
 /**
@@ -185,13 +235,14 @@ export function stripHostIdentityFromAssembly(assembly) {
  * @param options.isSubagent - tolerate an absent persona on delegated subagents.
  * @param options.allowDynamicPreset - allow fusing presets outside PRESET_RULES.
  * @param options.modules - enabled module selection.
+ * @param options.customPrompt - optional user-edited execution-mode block.
  * @returns `{ sections }` with the fusion applied, or `{ issues }` when an
  *   invariant fails — callers must then deliver the original assembly unchanged.
  */
-export function fuseSections(sections, presetId, { isSubagent = false, allowDynamicPreset = false, modules = DEFAULT_MODULES } = {}) {
+export function fuseSections(sections, presetId, { isSubagent = false, allowDynamicPreset = false, modules = DEFAULT_MODULES, customPrompt = '' } = {}) {
   const rules = PRESET_RULES[presetId] ?? (allowDynamicPreset ? { plan: true, ptcOnly: true } : undefined)
   if (rules === undefined) return { issues: ['unsupported-preset'] }
-  const additions = contractAdditions(presetId, modules, { allowDynamicPreset })
+  const additions = contractAdditions(presetId, modules, { allowDynamicPreset, customPrompt })
   if (additions.block === '') return { sections }
   if (sections.some(section => section.name === BLOCK_SECTION)) {
     return { sections }
@@ -233,6 +284,8 @@ export function fuseSections(sections, presetId, { isSubagent = false, allowDyna
   const personaIndex = fused.findIndex(section => section.name === 'deployment:persona-prefix')
   const identityIndex = fused.findIndex(section => section.name === 'harness:identity')
   const insertAt = personaIndex >= 0 ? personaIndex + 1 : (identityIndex >= 0 ? identityIndex + 1 : 0)
-  fused.splice(insertAt, 0, { name: BLOCK_SECTION, text: additions.block })
+  const anchor = personaIndex >= 0 ? fused[personaIndex] : (identityIndex >= 0 ? fused[identityIndex] : undefined)
+  const blockOrder = typeof anchor?.order === 'number' && Number.isFinite(anchor.order) ? anchor.order + 1 : 101
+  fused.splice(insertAt, 0, { name: BLOCK_SECTION, order: blockOrder, interpolate: false, text: additions.block })
   return { sections: fused }
 }

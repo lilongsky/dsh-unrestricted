@@ -4,7 +4,7 @@
  * user is inspecting. All data arrives through the props shares; the only
  * component-local state is which preview is open.
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { MODULE_GROUPS, type ModuleId, type ModuleGroup } from '../module-config.js'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only: 本体插件管理页的配置槽位。
@@ -25,10 +25,13 @@ const MODE_ROWS: ReadonlyArray<{
   presetKey: UnrestrictedLocaleKey
 }> = [
   { id: 'standard', labelKey: 'modeStandard', presetKey: 'presetStandard' },
+  { id: 'chat', labelKey: 'modeChat', presetKey: 'presetChat' },
   { id: 'ptc', labelKey: 'modePtc', presetKey: 'presetPtc' },
   { id: 'cordis', labelKey: 'modeCordis', presetKey: 'presetCordis' },
   { id: 'minimal', labelKey: 'modeMinimal', presetKey: 'presetMinimal' },
 ]
+
+const DEFAULT_MODE_ROWS = MODE_ROWS.filter(row => row.id !== 'chat')
 
 const MODULE_ROWS: ReadonlyArray<{ id: ModuleId; labelKey: UnrestrictedLocaleKey; descriptionKey: UnrestrictedLocaleKey; recommendationKey: UnrestrictedLocaleKey }> = [
   { id: 'delivery', labelKey: 'moduleDelivery', descriptionKey: 'descriptionDelivery', recommendationKey: 'recommendationDelivery' },
@@ -80,11 +83,55 @@ export function UnrestrictedCard(props: UnrestrictedCardProps) {
   const view: UnrestrictedViewSnapshot = props.useView((snapshot: UnrestrictedViewSnapshot) => snapshot)
   const status = view.status
   const [openPreview, setOpenPreview] = useState<string | null>(null)
+  const [editorOpen, setEditorOpen] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [hasLocalEdit, setHasLocalEdit] = useState(false)
+  const [promptFeedback, setPromptFeedback] = useState<'saved' | 'reset' | null>(null)
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const activePreview = openPreview === null ? undefined : view.previews[openPreview]
+
+  const basePrompt = view.customPrompt.trim() !== ''
+    ? view.customPrompt
+    : view.defaultPrompt
+  const effectiveDraft = hasLocalEdit ? draft : basePrompt
+  const normalizedDraft = effectiveDraft.replace(/\r\n?/g, '\n')
+  const isPromptReady = basePrompt !== '' || view.customPrompt.trim() !== ''
+  const isDirty = isPromptReady && normalizedDraft !== basePrompt
+  const isDraftEmpty = isPromptReady && normalizedDraft.trim() === ''
+  const controlsDisabled = !view.writable || view.settingsStatus !== 'ready' || view.busy
+
+  function clearPromptFeedback(): void {
+    if (feedbackTimerRef.current !== null) {
+      clearTimeout(feedbackTimerRef.current)
+      feedbackTimerRef.current = null
+    }
+    setPromptFeedback(null)
+  }
+
+  function showPromptFeedback(kind: 'saved' | 'reset'): void {
+    if (feedbackTimerRef.current !== null) clearTimeout(feedbackTimerRef.current)
+    setPromptFeedback(kind)
+    feedbackTimerRef.current = setTimeout(() => {
+      feedbackTimerRef.current = null
+      setPromptFeedback(null)
+    }, 3000)
+  }
+
+  useEffect(() => () => {
+    if (feedbackTimerRef.current !== null) clearTimeout(feedbackTimerRef.current)
+  }, [])
+
+  useEffect(() => {
+    if (!hasLocalEdit) setDraft(basePrompt)
+  }, [basePrompt, hasLocalEdit])
 
   useEffect(() => {
     if (openPreview !== null && activePreview === undefined) void props.loadPreview(openPreview)
   }, [openPreview, activePreview, props.loadPreview])
+
+  const visibleModeRows = status !== null
+    ? MODE_ROWS.filter(row => Object.hasOwn(status.modes, row.id))
+    : DEFAULT_MODE_ROWS
 
   const hasFailedMode = status !== null
     && Object.values(status.modes).some(mode => mode.state === 'failed')
@@ -98,6 +145,29 @@ export function UnrestrictedCard(props: UnrestrictedCardProps) {
   const summaryState = view.settingsStatus === 'ready'
     ? hasFailedMode ? 'error' : view.enabled ? 'active' : 'off'
     : 'pending'
+
+  async function handleSavePrompt(): Promise<void> {
+    if (controlsDisabled || !isPromptReady || isDraftEmpty || !isDirty) return
+    const saved = await props.setCustomPrompt(normalizedDraft)
+    if (!saved) return
+    setHasLocalEdit(false)
+    showPromptFeedback('saved')
+  }
+
+  function handleDiscardPrompt(): void {
+    clearPromptFeedback()
+    setDraft(basePrompt)
+    setHasLocalEdit(false)
+  }
+
+  async function handleResetPrompt(): Promise<void> {
+    if (controlsDisabled) return
+    const cleared = await props.resetCustomPrompt()
+    if (!cleared) return
+    setHasLocalEdit(false)
+    setDraft(view.defaultPrompt)
+    showPromptFeedback('reset')
+  }
 
   /** Toggle one preset's preview, fetching the current bytes on first open. */
   function togglePreview(presetId: string): void {
@@ -117,6 +187,9 @@ export function UnrestrictedCard(props: UnrestrictedCardProps) {
           <span className="dsh-unrestricted-summaryStatus" data-state={summaryState}>{t(summaryKey)}</span>
           {view.settingsStatus === 'ready' && view.stripHostIdentity && (
             <span className="dsh-unrestricted-summaryStatus">{t('stripHostBadge')}</span>
+          )}
+          {view.settingsStatus === 'ready' && view.isCustomPrompt && (
+            <span className="dsh-unrestricted-summaryStatus">{t('customPromptBadge')}</span>
           )}
         </span>
       </summary>
@@ -192,10 +265,95 @@ export function UnrestrictedCard(props: UnrestrictedCardProps) {
         <p className="dsh-unrestricted-note">{t('usageNote')}</p>
         <p className="dsh-unrestricted-note">{t('fingerprint')} <code className="dsh-unrestricted-fingerprint">{status?.contract ?? '—'}</code></p>
         <p className="dsh-unrestricted-note">{t('fingerprintNote')}</p>
+        <div className="dsh-unrestricted-editor">
+          <div className="dsh-unrestricted-editorHeader">
+            <div className="dsh-unrestricted-editorHeaderTitle">
+              <h4 className="dsh-unrestricted-statusTitle">{t('promptEditorTitle')}</h4>
+              <span className="dsh-unrestricted-summaryStatus" data-state={isDirty ? 'pending' : view.isCustomPrompt ? 'active' : 'off'}>
+                {t(isDirty ? 'promptStateUnsaved' : view.isCustomPrompt ? 'promptStateCustom' : 'promptStateDefault')}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="dsh-unrestricted-inlineAction"
+              onClick={() => { setEditorOpen(open => !open) }}
+            >
+              {t(editorOpen ? 'closePromptEditor' : 'openPromptEditor')}
+            </button>
+          </div>
+          <p className="dsh-unrestricted-note">{t('promptEditorDesc')}</p>
+          {editorOpen && (
+            isPromptReady ? (
+              <>
+                <textarea
+                  className="dsh-unrestricted-editorInput"
+                  value={effectiveDraft}
+                  placeholder={t('promptEditorPlaceholder')}
+                  disabled={controlsDisabled}
+                  spellCheck={false}
+                  onChange={(event) => {
+                    clearPromptFeedback()
+                    setDraft(event.target.value)
+                    setHasLocalEdit(true)
+                  }}
+                  onKeyDown={(event) => {
+                    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                      event.preventDefault()
+                      void handleSavePrompt()
+                    }
+                  }}
+                />
+                <div className="dsh-unrestricted-editorFooter">
+                  <p
+                    className="dsh-unrestricted-editorStatus"
+                    data-tone={isDraftEmpty ? 'warning' : promptFeedback !== null ? 'success' : undefined}
+                  >
+                    {isDraftEmpty
+                      ? t('promptEditorEmptyHint')
+                      : promptFeedback === 'saved'
+                        ? t('promptEditorSaved')
+                        : promptFeedback === 'reset'
+                          ? t('promptEditorResetDone')
+                          : `${effectiveDraft.length} ${t('promptEditorChars')} · ${t('promptEditorShortcutHint')}`}
+                  </p>
+                  <div className="dsh-unrestricted-actions">
+                    <button
+                      type="button"
+                      disabled={controlsDisabled || !isDirty || isDraftEmpty}
+                      onClick={() => { void handleSavePrompt() }}
+                    >
+                      {t('promptEditorSave')}
+                    </button>
+                    {isDirty && (
+                      <button
+                        type="button"
+                        disabled={controlsDisabled}
+                        onClick={handleDiscardPrompt}
+                      >
+                        {t('promptEditorDiscard')}
+                      </button>
+                    )}
+                    {(view.isCustomPrompt || isDirty) && (
+                      <button
+                        type="button"
+                        disabled={controlsDisabled}
+                        onClick={() => { void handleResetPrompt() }}
+                      >
+                        {t('promptEditorReset')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <p className="dsh-unrestricted-note">{t('promptEditorLoading')}</p>
+            )
+          )}
+        </div>
         <h4 className="dsh-unrestricted-statusTitle">{t('statusTitle')}</h4>
         <p className="dsh-unrestricted-note">{t('previewNote')}</p>
         <ul className="dsh-unrestricted-modes">
-          {MODE_ROWS.map((row) => {
+          {visibleModeRows.map((row) => {
             const mode = status?.modes[row.id]
             const entry = view.previews[row.id]
             const isOpen = openPreview === row.id

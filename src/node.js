@@ -1,37 +1,32 @@
 /**
  * dsh-unrestricted host half: fuses the unrestricted execution mode into each
- * preset's ORIGINAL system prompt at assembly time.
+ * preset's ORIGINAL system prompt at assembly time, supports custom prompt
+ * overrides, Chinese/English host brand scrubbing, and read-only deploy previews.
  *
  * Mechanism (public interfaces only):
  * - A root `system-prompt/assemble` waterfall listener receives every agent's
  *   assembly (unscoped listeners pass the dsh-scope filter). When enabled, it
- *   verifies the anchors of the agent's preset against the live sections and
- *   returns the same section list with the persona extended in place, the
- *   execution-mode section inserted behind the persona, and boundary notes
- *   appended to the plan / PTC-only / structured-output sections. Tools,
- *   contexts, and variables pass through untouched; when disabled the
- *   listener returns `next()` verbatim, so the prompt is byte-identical to
- *   the unmodified harness.
- * - `minimal` registers its persona with `complete: true`, which the registry
- *   restores AFTER the waterfall, so waterfall edits cannot reach it. For
- *   minimal agents (joined, created, or switched via `agent-preset/selected`)
- *   the plugin shadows `deployment:persona-prefix` at agent scope and removes
- *   that shadow when a blank session switches away from minimal.
+ *   fuses the preset's sections structurally: extending `deployment:persona-prefix`
+ *   in place, inserting the `unrestricted:execution-mode` section (with finite
+ *   numeric `order` and `interpolate: false`) right after the persona, and
+ *   appending boundary notes to `plan:policy` / `tools:ptc-only` /
+ *   `tool:structured_output` sections. When disabled the listener returns
+ *   `next()` verbatim (unless `stripHostIdentity` is enabled).
+ * - `minimal` and `chat` register their persona with `complete: true`, which
+ *   the registry restores AFTER the waterfall, so waterfall edits cannot reach
+ *   it. For complete-persona agents (joined, created, or switched via
+ *   `agent-preset/selected`) the plugin probes `complete` ownership first, then
+ *   shadows `deployment:persona-prefix` at agent scope and disposes that shadow
+ *   when switching away, disabling, or unloading.
  * - Rosterless profiles infer standard/PTC from the actual assembled sections.
- * - Anchor failures (startup standing-scope check or any live assembly) leave
- *   that prompt unchanged and show the failed current-master invariant in the
- *   settings card.
- *
- * The toggle lives in the `unrestricted` settings namespace (persisted to
- * $DSH_HOME/profiles/web/cordis.patch.yml). Switching affects the NEXT assembly of any live
- * or future agent — never an in-flight request or a logged session event.
  */
 import z from '@deepseek-ai/schemastery'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import {
-  ANCHORS, PRESETS, PRESET_RULES, contractFingerprint, fuseSections, fusedMinimalPrompt, renderPreview,
-  stripHostIdentityFromAssembly,
+  ANCHORS, LEGACY_PRESETS, PRESETS, PRESET_RULES, contractFingerprint, defaultCompletePersona,
+  fuseSections, fusedCompletePrompt, isCompletePreset, normalizePromptText, renderPreview,
+  resolveExecutionModeBlock, sanitizeSectionBrandText, stripHostIdentityFromAssembly,
 } from './rules.js'
 import { MODULE_IDS, DEFAULT_MODULES, ALL_MODULES, resolveModules } from './module-config.js'
 import { executionModeBlock, moduleUsage } from './prompt-modules.js'
@@ -41,7 +36,7 @@ import { apiRpcRoutes } from './rpc-routes.js'
 export const name = 'dsh-unrestricted'
 
 /** Current plugin package version. */
-export const PLUGIN_VERSION = '0.3.4'
+export const PLUGIN_VERSION = '0.3.5'
 
 /** Base services; the agent preset registry is optional in headless/SDK hosts. */
 export const inject = ['settings', 'systemPrompt', 'loader']
@@ -49,9 +44,19 @@ export const inject = ['settings', 'systemPrompt', 'loader']
 export const Config = z.object({
   enabled: z.boolean().default(false),
   stripHostIdentity: z.boolean().default(false),
+  customPrompt: z.string().default(''),
   extraPresets: z.array(z.string()).default([]),
   ...Object.fromEntries(MODULE_IDS.map(id => [id, z.boolean().default(DEFAULT_MODULES[id])])),
-}).default({ enabled: false, stripHostIdentity: false, extraPresets: [], ...DEFAULT_MODULES }).volatile()
+}).default({ enabled: false, stripHostIdentity: false, customPrompt: '', extraPresets: [], ...DEFAULT_MODULES }).volatile()
+
+/** Compatible reader for Cordis `Volatile<T>` (`.get()`) and legacy plain config objects. */
+function readVolatileValue(value, fallback) {
+  if (value !== null && typeof value === 'object' && typeof value.get === 'function') {
+    const current = value.get()
+    return current === undefined ? fallback : current
+  }
+  return value === undefined ? fallback : value
+}
 
 /** Human-readable error text for status and RPC error branches. */
 function messageOf(error) {
@@ -64,16 +69,19 @@ function ok(value) {
 }
 
 /**
- * @param ctx - plugin context carrying settings, systemPrompt, agentPresets,
- *   optional connection/agentPresets, and the cordis Loader.
+ * @param ctx - plugin context carrying settings, systemPrompt, loader, and
+ *   optional connection/agentPresets/agents/tools services.
+ * @param config - Volatile or plain configuration object.
  */
 export function apply(ctx, config) {
   ctx.effect(() => ctx.settings.configure({ auto: false }, ctx.fiber))
 
-  const initialConfig = config.get()
+  const initialConfig = readVolatileValue(config, {})
   const state = {
+    active: true,
     enabled: Boolean(initialConfig.enabled),
     stripHostIdentity: Boolean(initialConfig.stripHostIdentity),
+    customPrompt: normalizePromptText(initialConfig.customPrompt),
     extraPresets: new Set(initialConfig.extraPresets ?? []),
     modules: resolveModules(initialConfig),
     /** presetId -> issue strings; a preset with an empty list is verified. */
@@ -82,14 +90,26 @@ export function apply(ctx, config) {
     checking: new Map(),
     /** presetId -> issue strings observed on live assemblies. */
     runtime: new Map(),
-    /** Agent -> section disposer for minimal persona shadows. */
+    /** Agent -> { presetId, dispose } for complete-persona shadows (`minimal` / `chat`). */
     shadows: new Map(),
-    /** Minimal agents whose native custom persona must stay authoritative. */
-    customMinimal: new WeakSet(),
-    /** Fused minimal prompt, computed only after the minimal anchors verify. */
-    fusedMinimal: null,
+    /** Agent -> original complete persona text cached during first probe. */
+    completeBasePersona: new WeakMap(),
+    /** Complete-preset agents whose native non-complete persona must stay authoritative. */
+    customComplete: new WeakSet(),
+    /** Agents currently undergoing async read-only complete-persona probing. */
+    probingComplete: new WeakSet(),
+    /** Disposed agents (guards against stale async probe callbacks). */
+    disposed: new WeakSet(),
     /** presetId -> last successfully fused top-level assembly (the deploy preview). */
     fusedText: new Map(),
+  }
+
+  function effectiveBlock() {
+    return resolveExecutionModeBlock(state.modules, state.customPrompt)
+  }
+
+  function isCustomPromptActive() {
+    return state.customPrompt.trim() !== '' && effectiveBlock() !== executionModeBlock(state.modules)
   }
 
   function isSupportedPreset(presetId) {
@@ -101,22 +121,91 @@ export function apply(ctx, config) {
     return [...state.startup.get(presetId) ?? [], ...state.runtime.get(presetId) ?? []]
   }
 
+  /** Resolve original base persona text for a complete-persona preset. */
+  function resolveBaseCompletePersona(agent, presetId) {
+    const cached = agent !== undefined ? state.completeBasePersona.get(agent) : undefined
+    if (typeof cached === 'string' && cached.trim() !== '') return cached
+    return defaultCompletePersona(presetId)
+  }
+
+  /**
+   * Determine whether a complete-persona preset needs a scoped shadow:
+   * - when unrestricted mode is enabled with a non-empty block; or
+   * - when standalone `stripHostIdentity` is enabled and the base persona
+   *   contains scrubbable host branding (e.g. `chat` Chinese DeepSeek notice).
+   */
+  function needsCompleteShadow(presetId, basePersona) {
+    if (!state.active || !isCompletePreset(presetId)) return false
+    if (state.enabled && effectiveBlock() !== '') return true
+    if (!state.stripHostIdentity) return false
+    const effectiveBase = typeof basePersona === 'string' && basePersona.trim() !== ''
+      ? basePersona
+      : defaultCompletePersona(presetId)
+    return sanitizeSectionBrandText(effectiveBase) !== effectiveBase
+  }
+
+  /**
+   * Query the active host's registered built-in presets, handling both legacy
+   * hosts (no `chat` preset) and DSH 0.3.0+ hosts (with `chat`).
+   */
+  async function resolveRegisteredPresets() {
+    const presets = ctx.get('agentPresets')
+    if (presets === undefined || typeof presets.list !== 'function') {
+      return { rosterAvailable: false, registeredIds: null, builtIn: [...LEGACY_PRESETS] }
+    }
+    try {
+      await ctx.loader.await()
+      const listed = await presets.list()
+      const registeredIds = new Set(
+        Array.isArray(listed) ? listed.map(item => item?.id).filter(id => typeof id === 'string') : [],
+      )
+      if (registeredIds.size === 0) {
+        return { rosterAvailable: false, registeredIds: null, builtIn: [...LEGACY_PRESETS] }
+      }
+      const builtIn = PRESETS.filter(id => registeredIds.has(id))
+      return {
+        rosterAvailable: true,
+        registeredIds,
+        builtIn: builtIn.length > 0 ? builtIn : [...LEGACY_PRESETS],
+      }
+    } catch {
+      return { rosterAvailable: false, registeredIds: null, builtIn: [...LEGACY_PRESETS] }
+    }
+  }
+
+  /**
+   * Capture a read-only ToolStep for standing-scope preview on DSH >= 0.2.3-alpha.3
+   * so PTC presets render their `tools:ptc-only` and `tools:sdk` sections.
+   */
+  async function capturePreviewToolStep(scope) {
+    const tools = ctx.get('tools')
+    if (tools === undefined || typeof tools.getAll !== 'function') return undefined
+    try {
+      const { ToolStep } = await import('@deepseek-ai/dsh-tools/pipeline')
+      if (typeof ToolStep?.capture !== 'function') return undefined
+      return ToolStep.capture(tools, scope)
+    } catch {
+      return undefined
+    }
+  }
+
   /**
    * Read the standing assembly of a preset using the registry's scope lease
    * (or a temporary mounted scope fallback). In rosterless profiles, assemble
    * the global host layer directly.
    */
   async function presetAssembly(presetId) {
-    // 预设声明与本插件是并列 Loader 条目；服务可用时，声明仍可能尚未注册。
     await ctx.loader.await()
     const presets = ctx.get('agentPresets')
     if (presets === undefined) {
-      return await ctx.systemPrompt.assemble({})
+      const toolStep = await capturePreviewToolStep(undefined)
+      return await ctx.systemPrompt.assemble(toolStep === undefined ? {} : { toolStep })
     }
     if (typeof presets.acquireScope === 'function') {
       const lease = await presets.acquireScope(presetId)
       try {
-        return await ctx.systemPrompt.assemble({ scope: lease.key })
+        const toolStep = await capturePreviewToolStep(lease.key)
+        return await ctx.systemPrompt.assemble(toolStep === undefined ? { scope: lease.key } : { scope: lease.key, toolStep })
       } finally {
         await lease[Symbol.asyncDispose]()
       }
@@ -125,16 +214,15 @@ export function apply(ctx, config) {
     const scope = createScope(ctx, key)
     try {
       await presets.mount(scope.ctx, presetId)
-      return await ctx.systemPrompt.assemble({ scope: key })
+      const toolStep = await capturePreviewToolStep(key)
+      return await ctx.systemPrompt.assemble(toolStep === undefined ? { scope: key } : { scope: key, toolStep })
     } finally {
       await scope.dispose()
     }
   }
 
   /**
-   * Run the standing-scope anchor check for ONE preset (lazy per-preset, so a
-   * minimal toggle never waits on the other three mounts). Idempotent per
-   * preset until `recheck` clears it.
+   * Run the standing-scope anchor check for ONE preset (lazy per-preset).
    */
   function ensureCheck(presetId) {
     let pending = state.checking.get(presetId)
@@ -144,7 +232,6 @@ export function apply(ctx, config) {
       try {
         await ctx.loader.await()
         if (ctx.get('agentPresets') === undefined) {
-          // Rosterless hosts validate their actual standard/PTC sections live.
           state.startup.set(presetId, issues)
           return
         }
@@ -155,20 +242,18 @@ export function apply(ctx, config) {
         issues.push(`preset probe failed: ${messageOf(error)}`)
       }
       state.startup.set(presetId, issues)
-      if (presetId === 'minimal') {
-        state.fusedMinimal = issues.length === 0 ? fusedMinimalPrompt(state.modules) : null
-      }
     })().catch((error) => {
       state.startup.set(presetId, [`preset probe failed: ${messageOf(error)}`])
-      if (presetId === 'minimal') state.fusedMinimal = null
     })
     state.checking.set(presetId, pending)
     return pending
   }
 
-  /** Check every preset once (status surface and the `recheck` endpoint). */
-  function ensureChecks() {
-    return Promise.all(PRESETS.map(presetId => ensureCheck(presetId)))
+  /** Check every registered built-in preset once (status surface and `recheck`). */
+  async function ensureChecks() {
+    const { builtIn } = await resolveRegisteredPresets()
+    await Promise.all(builtIn.map(presetId => ensureCheck(presetId)))
+    return builtIn
   }
 
   /** Whether one preset may currently be fused. */
@@ -176,15 +261,12 @@ export function apply(ctx, config) {
     return isSupportedPreset(presetId) && modeIssues(presetId).length === 0
   }
 
-  /**
-   * Remove a minimal persona shadow from an agent when it switches preset, is
-   * disposed, or unrestricted mode turns off.
-   */
-  function unshadowMinimal(agent) {
-    const dispose = state.shadows.get(agent)
-    if (dispose === undefined) return
+  /** Remove a complete-persona shadow from an agent. */
+  function unshadowComplete(agent) {
+    const entry = state.shadows.get(agent)
+    if (entry === undefined) return
     state.shadows.delete(agent)
-    dispose()
+    entry.dispose()
   }
 
   /**
@@ -197,7 +279,7 @@ export function apply(ctx, config) {
       try {
         return presets.composedPreset(agent.ctx)
       } catch {
-        return undefined // scope chain not readable; leave the agent untouched
+        return undefined
       }
     }
     if (sections !== undefined) {
@@ -209,80 +291,172 @@ export function apply(ctx, config) {
   }
 
   /**
-   * Synchronize a minimal agent's complete persona shadow with its current
-   * preset and toggle state. If the agent is no longer on `minimal`, any stale
-   * shadow from an earlier blank-session preset selection is disposed.
-   * @param agent - the target agent.
+   * Determine whether an assembly belongs to a native `complete: true` preset
+   * rather than a caller-customized delegated subagent persona.
    */
-  function syncMinimalShadow(agent) {
-    if (!state.enabled || executionModeBlock(state.modules) === '' || state.fusedMinimal === null) {
-      unshadowMinimal(agent)
-      return
+  function isCompletePresetAssembly(sections) {
+    const persona = sections.find(section => section.name === 'deployment:persona-prefix')
+    if (persona === undefined) return false
+    if (typeof persona.order === 'number') return persona.complete === true
+    return sections.length === 1
+  }
+
+  /** Detect `structured_output` tool across both DSH >= 0.2.3-alpha.3 and <= 0.2.2. */
+  function hasStructuredOutputTool(agent) {
+    const tools = agent?.ctx?.tools
+    if (tools === undefined) return false
+    if (typeof tools.getAll === 'function' && typeof tools.get === 'function') {
+      try {
+        return tools.get('structured_output', agent) !== undefined
+      } catch (error) {
+        if (error?.code === 'TOOL_REGISTRY_UNAVAILABLE') return false
+        throw error
+      }
     }
-    const presetId = resolveAgentPreset(agent)
-    if (presetId !== 'minimal') {
-      unshadowMinimal(agent)
-      return
+    return tools.schemas?.(agent)?.some(tool => tool.name === 'structured_output') === true
+  }
+
+  /** Render the complete-persona shadow section text dynamically. */
+  function renderCompleteShadowText(agent, presetId, context) {
+    const rawBase = resolveBaseCompletePersona(agent, presetId)
+    const basePersona = state.stripHostIdentity ? sanitizeSectionBrandText(rawBase) : rawBase
+    const hasStructured = hasStructuredOutputTool(context?.agent)
+    const block = effectiveBlock()
+    if (!state.enabled || block === '') {
+      if (!hasStructured) return basePersona
+      const structured = state.stripHostIdentity
+        ? sanitizeSectionBrandText(ANCHORS.structuredOutputFull)
+        : ANCHORS.structuredOutputFull
+      return `${basePersona}\n\n${structured}`
     }
-    if (state.shadows.has(agent) || state.customMinimal.has(agent)) return
+    const fused = fusedCompletePrompt(
+      basePersona,
+      state.modules,
+      hasStructured ? ANCHORS.structuredOutputFull : '',
+      state.customPrompt,
+    )
+    return state.stripHostIdentity ? sanitizeSectionBrandText(fused) : fused
+  }
+
+  /** Install the `complete: true` shadow section in the agent's scope. */
+  function installCompleteShadow(agent, presetId) {
+    if (!state.active || state.disposed.has(agent)) return
+    if (resolveAgentPreset(agent) !== presetId) return
+    if (!needsCompleteShadow(presetId, resolveBaseCompletePersona(agent, presetId))) return
+    const existing = state.shadows.get(agent)
+    if (existing !== undefined) {
+      if (existing.presetId === presetId) return
+      unshadowComplete(agent)
+    }
+    if (state.customComplete.has(agent)) return
     let dispose
     try {
       dispose = agent.ctx.systemPrompt.section({
         name: 'deployment:persona-prefix',
         order: 0,
         complete: true,
-        text: (context) => {
-          // Preserve structured-output instructions when a structured subagent
-          // runs under minimal.
-          const hasStructured = context?.agent?.ctx?.tools
-            ?.schemas?.(context.agent)
-            ?.some(tool => tool.name === 'structured_output') === true
-          return hasStructured
-            ? fusedMinimalPrompt(state.modules, ANCHORS.structuredOutputFull)
-            : (state.fusedMinimal ?? fusedMinimalPrompt(state.modules))
-        },
+        interpolate: false,
+        text: context => renderCompleteShadowText(agent, presetId, context),
       })
     } catch (error) {
-      // Native delegated personas use this same agent layer. Leave that
-      // contribution owned by its caller; the live waterfall can fuse it.
       if (messageOf(error) !== 'prompt section "deployment:persona-prefix" is already registered in this scope') throw error
-      state.customMinimal.add(agent)
+      state.customComplete.add(agent)
       return
     }
-    state.shadows.set(agent, dispose)
+    state.shadows.set(agent, { presetId, dispose })
   }
 
-  /** Synchronize minimal persona shadows across all live agents. */
+  /**
+   * Synchronize complete-persona shadows (`minimal` / `chat`) with current
+   * preset and toggle state after confirming ownership via read-only probe.
+   */
+  function syncCompleteShadow(agent) {
+    if (!state.active || state.disposed.has(agent)) {
+      unshadowComplete(agent)
+      return
+    }
+    const presetId = resolveAgentPreset(agent)
+    if (!isCompletePreset(presetId)) {
+      unshadowComplete(agent)
+      return
+    }
+    const existing = state.shadows.get(agent)
+    if (existing !== undefined) {
+      if (existing.presetId !== presetId) {
+        unshadowComplete(agent)
+        state.completeBasePersona.delete(agent)
+      } else {
+        if (!needsCompleteShadow(presetId, resolveBaseCompletePersona(agent, presetId))) {
+          unshadowComplete(agent)
+        }
+        return
+      }
+    }
+    if (!state.enabled && !state.stripHostIdentity) {
+      unshadowComplete(agent)
+      return
+    }
+    if (state.customComplete.has(agent) || state.probingComplete.has(agent)) return
+    state.probingComplete.add(agent)
+    void ctx.systemPrompt.assemble({ scope: agent }).then((assembly) => {
+      if (!state.active || state.disposed.has(agent)) return
+      if (resolveAgentPreset(agent) !== presetId) return
+      if (isCompletePresetAssembly(assembly.sections)) {
+        const persona = assembly.sections.find(section => section.name === 'deployment:persona-prefix')
+        if (typeof persona?.text === 'string' && persona.text.trim() !== '') {
+          state.completeBasePersona.set(agent, persona.text)
+        }
+        if (needsCompleteShadow(presetId, persona?.text)) {
+          installCompleteShadow(agent, presetId)
+        }
+      } else {
+        state.customComplete.add(agent)
+      }
+    }).catch(() => {
+      // Agent or scope disposed while probe was in flight.
+    }).finally(() => {
+      state.probingComplete.delete(agent)
+    })
+  }
+
+  /** Synchronize complete-persona shadows across all live agents. */
   function sweepAgents() {
     const agents = ctx.get('agents')
     if (agents === undefined) return
-    for (const agent of agents.list()) syncMinimalShadow(agent)
+    for (const agent of agents.list()) syncCompleteShadow(agent)
   }
 
   /** Drop every persona shadow (toggle off or plugin disposal). */
   function clearShadows() {
-    for (const [, dispose] of state.shadows) dispose()
+    for (const [, entry] of state.shadows) entry.dispose()
     state.shadows.clear()
   }
 
-  function onEnable() {
-    void ensureChecks() // fills the status surface in the background
-    // The sweep only needs minimal's own check — don't gate it on the rest.
-    void ensureCheck('minimal').then(() => sweepAgents())
+  function syncActiveShadows() {
+    if (!state.enabled && !state.stripHostIdentity) {
+      clearShadows()
+      state.fusedText.clear()
+      state.runtime.clear()
+      return
+    }
+    if (state.enabled) state.runtime.clear()
+    sweepAgents()
+    void ctx.loader.await().then(() => {
+      if (state.active && (state.enabled || state.stripHostIdentity)) sweepAgents()
+    })
   }
 
-  function onDisable() {
-    clearShadows()
-    state.fusedText.clear()
-  }
-
-  /** Current card view: toggle, stripHostIdentity flag, modules, and per-preset state. */
-  function statusPayload() {
+  /** Current card view: toggle, stripHostIdentity, customPrompt, modules, and per-preset state. */
+  async function statusPayload() {
+    const { builtIn } = await resolveRegisteredPresets()
+    const block = effectiveBlock()
+    const defaultBlock = executionModeBlock(state.modules)
+    const full = executionModeBlock(ALL_MODULES)
     const modes = {}
-    for (const presetId of PRESETS) {
+    for (const presetId of builtIn) {
       const issues = modeIssues(presetId)
       modes[presetId] = {
-        state: !state.enabled || executionModeBlock(state.modules) === ''
+        state: !state.enabled || block === ''
           ? 'off'
           : !state.startup.has(presetId)
             ? 'checking'
@@ -290,13 +464,14 @@ export function apply(ctx, config) {
         issues,
       }
     }
-    const block = executionModeBlock(state.modules)
-    const full = executionModeBlock(ALL_MODULES)
     return {
       enabled: state.enabled,
       stripHostIdentity: state.stripHostIdentity,
+      customPrompt: state.customPrompt,
+      defaultPrompt: defaultBlock,
+      isCustomPrompt: isCustomPromptActive(),
       version: PLUGIN_VERSION,
-      contract: contractFingerprint(state.modules),
+      contract: contractFingerprint(state.modules, state.customPrompt),
       modes,
       modules: moduleUsage(state.modules),
       usage: {
@@ -317,14 +492,7 @@ export function apply(ctx, config) {
     }
   }
 
-  /**
-   * Variables to bind in a standing-scope preview. The standing scope carries
-   * no agent, so its `{{model}}` / `{{cwd}}` providers resolve to nothing; when
-   * a live agent exists, borrow its route and working directory so the card
-   * reads a realistic prompt instead of raw slots. Absent any agent the slots
-   * stay literal, which the card renders as-is.
-   * @returns partial variable overrides for the preview assembly.
-   */
+  /** Variables to bind in a standing-scope preview when a live agent exists. */
   function previewVariables() {
     const variables = {}
     try {
@@ -343,42 +511,58 @@ export function apply(ctx, config) {
 
   /**
    * Build the deploy preview for ONE preset from the same assembly path the
-   * live fusion uses. This is the "look before you switch" surface: exact
-   * fused prompt text and its size.
-   * Read-only — it never mutates prompt state.
-   * @param presetId - preset id from the card.
-   * @returns the preview payload, or a message naming why none is available.
+   * live fusion uses. Read-only — never mutates prompt state.
    */
   async function previewFor(presetId) {
-    // A Settings commit may land while the preset scope is being acquired.
-    // Keep the body and its fingerprint on the same selection.
     const modules = state.modules
     const enabled = state.enabled
     const stripHostIdentity = state.stripHostIdentity
+    const customPrompt = state.customPrompt
     const allowDynamicPreset = state.extraPresets.has(presetId)
-    const contract = contractFingerprint(modules)
+    const contract = contractFingerprint(modules, customPrompt)
     if (!isSupportedPreset(presetId)) {
-      return { presetId, contract, available: false, reason: `unknown preset "${presetId}"` }
+      return { presetId, contract, available: false, errorCode: 'unsupported-preset', reason: `unknown preset "${presetId}"` }
     }
-    // Best source first: the exact bytes a top-level agent just received. Only
-    // when no such assembly has been cached does the
-    // preview fall back to the standing scope, which carries no agent-bound
-    // sections and leaves {{model}} / {{cwd}} as literal slots.
+    const { rosterAvailable, registeredIds } = await resolveRegisteredPresets()
+    if (rosterAvailable && registeredIds !== null && !registeredIds.has(presetId)) {
+      return {
+        presetId,
+        contract,
+        available: false,
+        errorCode: 'unsupported-preset',
+        reason: `preset "${presetId}" is not registered in active host`,
+      }
+    }
     const cached = state.fusedText.get(presetId)
     if (cached !== undefined) {
       return { presetId, contract, available: true, source: 'live', ...cached }
     }
     try {
       const assembly = await presetAssembly(presetId)
-      const fused = !enabled
-        ? { sections: assembly.sections }
-        : presetId === 'minimal'
-          ? { sections: [{ name: 'deployment:persona-prefix', text: fusedMinimalPrompt(modules) }] }
-          : fuseSections(assembly.sections, presetId, { allowDynamicPreset, modules })
-      if (fused.issues !== undefined) {
-        return { presetId, contract, available: false, reason: fused.issues.join('; ') }
+      let previewAssembly
+      if (isCompletePreset(presetId)) {
+        const rawPersona = assembly.sections.find(section => section.name === 'deployment:persona-prefix')?.text
+        const basePersona = typeof rawPersona === 'string' && rawPersona.trim() !== ''
+          ? rawPersona
+          : defaultCompletePersona(presetId)
+        previewAssembly = {
+          ...assembly,
+          sections: [{
+            name: 'deployment:persona-prefix',
+            order: 0,
+            interpolate: false,
+            text: enabled ? fusedCompletePrompt(basePersona, modules, '', customPrompt) : basePersona,
+          }],
+        }
+      } else {
+        const fused = !enabled
+          ? { sections: assembly.sections }
+          : fuseSections(assembly.sections, presetId, { allowDynamicPreset, modules, customPrompt })
+        if (fused.issues !== undefined) {
+          return { presetId, contract, available: false, reason: fused.issues.join('; ') }
+        }
+        previewAssembly = { ...assembly, sections: fused.sections }
       }
-      let previewAssembly = { ...assembly, sections: fused.sections }
       if (stripHostIdentity) {
         previewAssembly = stripHostIdentityFromAssembly(previewAssembly)
       }
@@ -391,7 +575,14 @@ export function apply(ctx, config) {
         addedBytes: Buffer.byteLength(text, 'utf8') - Buffer.byteLength(originalText, 'utf8'),
       }
     } catch (error) {
-      return { presetId, contract, available: false, reason: `preview probe failed: ${messageOf(error)}` }
+      const isNotFound = error?.code === 'agent-preset/not-found'
+      return {
+        presetId,
+        contract,
+        available: false,
+        ...(isNotFound ? { errorCode: 'unsupported-preset' } : {}),
+        reason: `preview probe failed: ${messageOf(error)}`,
+      }
     }
   }
 
@@ -400,12 +591,9 @@ export function apply(ctx, config) {
     switch (endpoint) {
       case 'status': {
         if (state.enabled) await ensureChecks()
-        return ok(statusPayload())
+        return ok(await statusPayload())
       }
       case 'preview': {
-        // Connection forwards the client payload verbatim; accept the
-        // `{ args }` envelope too so this handler survives a caller that
-        // follows the gateway convention.
         const presetId = payload?.presetId ?? payload?.args?.presetId
         return ok(await previewFor(presetId))
       }
@@ -416,8 +604,8 @@ export function apply(ctx, config) {
         state.runtime.clear()
         state.fusedText.clear()
         await ensureChecks()
-        if (state.enabled) sweepAgents()
-        return ok(statusPayload())
+        if (state.enabled || state.stripHostIdentity) sweepAgents()
+        return ok(await statusPayload())
       }
       default:
         return { ok: false, error: { code: 'internal', message: `dsh-unrestricted: unknown endpoint ${JSON.stringify(endpoint)}`, details: {} } }
@@ -431,71 +619,74 @@ export function apply(ctx, config) {
     if (agent === undefined) return original
     const presetId = resolveAgentPreset(agent, original.sections)
     if (presetId === undefined || !isSupportedPreset(presetId)) {
-      unshadowMinimal(agent)
+      unshadowComplete(agent)
       return original
     }
-    if (presetId === 'minimal') {
-      if (!state.enabled) {
-        unshadowMinimal(agent)
-        return state.stripHostIdentity ? stripHostIdentityFromAssembly(original) : original
-      }
-      // If the minimal shadow is already installed on this agent, `assemble()`
-      // will restore the complete persona right after the waterfall returns;
-      // let the host restore the selected complete section.
-      if (state.shadows.has(agent) && state.fusedMinimal !== null) {
-        return state.stripHostIdentity ? stripHostIdentityFromAssembly(original) : original
-      }
-      const persona = original.sections.find(section => section.name === 'deployment:persona-prefix')
-      if (persona !== undefined && persona.text !== ANCHORS.personaMinimal) {
-        // Preserve a caller's delegated/custom persona and other native
-        // sections instead of replacing them with the stock complete persona.
-        state.customMinimal.add(agent)
-        const fused = fuseSections(original.sections, 'minimal', { isSubagent: true, modules: state.modules })
-        if (fused.issues !== undefined) {
-          state.runtime.set('minimal', fused.issues)
-          return state.stripHostIdentity ? stripHostIdentityFromAssembly(original) : original
-        }
-        const current = { ...original, sections: fused.sections }
-        return state.stripHostIdentity ? stripHostIdentityFromAssembly(current) : current
-      }
-      state.customMinimal.delete(agent)
-      // An agent missed by the enable sweep (a request that raced the toggle)
-      // registers its shadow now; the host restores that complete section
-      // immediately after this waterfall.
-      await ensureCheck('minimal')
-      syncMinimalShadow(agent)
-      return state.stripHostIdentity ? stripHostIdentityFromAssembly(original) : original
-    }
-    // If this blank session was previously `minimal` and switched to another
-    // preset before its first turn, drop the stale minimal shadow now so it
-    // cannot overwrite the new preset's sections after the waterfall.
-    if (state.shadows.has(agent)) {
-      unshadowMinimal(agent)
-    }
+
     let current = original
+
+    if (isCompletePreset(presetId)) {
+      const persona = current.sections.find(section => section.name === 'deployment:persona-prefix')
+      const existingShadow = state.shadows.get(agent)
+      if (existingShadow !== undefined && existingShadow.presetId !== presetId) {
+        unshadowComplete(agent)
+        state.completeBasePersona.delete(agent)
+      }
+      if (!state.shadows.has(agent) && !state.customComplete.has(agent)) {
+        if (isCompletePresetAssembly(current.sections)) {
+          if (typeof persona?.text === 'string' && persona.text.trim() !== '') {
+            state.completeBasePersona.set(agent, persona.text)
+          }
+          if (needsCompleteShadow(presetId, persona?.text)) {
+            installCompleteShadow(agent, presetId)
+          }
+        } else {
+          state.customComplete.add(agent)
+        }
+      } else if (state.shadows.has(agent) && !needsCompleteShadow(presetId, resolveBaseCompletePersona(agent, presetId))) {
+        unshadowComplete(agent)
+      }
+      if (state.customComplete.has(agent) && state.enabled) {
+        const fused = fuseSections(current.sections, presetId, {
+          isSubagent: true,
+          modules: state.modules,
+          customPrompt: state.customPrompt,
+        })
+        if (fused.issues !== undefined) {
+          state.runtime.set(presetId, fused.issues)
+          return state.stripHostIdentity ? stripHostIdentityFromAssembly(current) : current
+        }
+        state.runtime.delete(presetId)
+        current = { ...current, sections: fused.sections }
+      }
+      return state.stripHostIdentity ? stripHostIdentityFromAssembly(current) : current
+    }
+
+    if (state.shadows.has(agent)) {
+      unshadowComplete(agent)
+    }
+
     let didFuse = false
-    const isSubagent = original.contexts.some(entry => entry.name === 'subagent:delegation')
+    const isSubagent = current.contexts.some(entry => entry.name === 'subagent:delegation')
     if (state.enabled && usable(presetId)) {
-      const fused = fuseSections(original.sections, presetId, {
+      const fused = fuseSections(current.sections, presetId, {
         isSubagent,
         allowDynamicPreset: state.extraPresets.has(presetId),
         modules: state.modules,
+        customPrompt: state.customPrompt,
       })
       if (fused.issues !== undefined) {
         state.runtime.set(presetId, fused.issues)
         state.fusedText.delete(presetId)
       } else {
         state.runtime.delete(presetId)
-        current = { ...original, sections: fused.sections }
+        current = { ...current, sections: fused.sections }
         didFuse = true
       }
     }
     if (state.stripHostIdentity) {
       current = stripHostIdentityFromAssembly(current)
     }
-    // Keep the deployed top-level fusion available for the card's preview.
-    // Subagents may carry custom personas or restricted sections, so they do
-    // not overwrite the preset's top-level preview cache.
     if (didFuse && !isSubagent) {
       try {
         const text = renderPreview(current, renderPrompt)
@@ -505,62 +696,68 @@ export function apply(ctx, config) {
           addedBytes: Buffer.byteLength(text, 'utf8') - Buffer.byteLength(originalText, 'utf8'),
         })
       } catch {
-        state.fusedText.delete(presetId) // an unresolvable variable only costs the preview
+        state.fusedText.delete(presetId)
       }
     }
     return current
   })
 
   ctx.on('agent/created', ({ agent }) => {
-    if (!state.enabled) return
-    // Only minimal's own check gates the shadow — never the other presets'.
-    void ensureCheck('minimal').then(() => syncMinimalShadow(agent))
+    if (!state.enabled && !state.stripHostIdentity) return
+    syncCompleteShadow(agent)
   })
 
   ctx.on('agent-preset/selected', (sessionId) => {
     const agent = ctx.get('agents')?.get?.(sessionId)
     if (agent === undefined) return
-    state.customMinimal.delete(agent)
-    if (!state.enabled) {
-      unshadowMinimal(agent)
-      return
-    }
-    void ensureCheck('minimal').then(() => syncMinimalShadow(agent))
+    state.customComplete.delete(agent)
+    state.completeBasePersona.delete(agent)
+    unshadowComplete(agent)
+    if (!state.enabled && !state.stripHostIdentity) return
+    syncCompleteShadow(agent)
   })
 
   ctx.on('agent/disposed', ({ agent }) => {
-    state.customMinimal.delete(agent)
-    unshadowMinimal(agent)
+    state.disposed.add(agent)
+    state.customComplete.delete(agent)
+    state.completeBasePersona.delete(agent)
+    unshadowComplete(agent)
   })
 
   ctx.effect(() => {
     const unwatch = ctx.on('loader/volatile-update', () => {
-      const nextConfig = config.get()
+      const nextConfig = readVolatileValue(config, {})
       const enabled = Boolean(nextConfig.enabled)
       const stripHostIdentity = Boolean(nextConfig.stripHostIdentity)
+      const customPrompt = normalizePromptText(nextConfig.customPrompt)
       const extraPresets = new Set(nextConfig.extraPresets ?? [])
       const modules = resolveModules(nextConfig)
       const extraChanged = extraPresets.size !== state.extraPresets.size
         || [...extraPresets].some(preset => !state.extraPresets.has(preset))
       const modulesChanged = MODULE_IDS.some(id => modules[id] !== state.modules[id])
+      const customPromptChanged = customPrompt !== state.customPrompt
       const stripChanged = stripHostIdentity !== state.stripHostIdentity
       const enabledChanged = enabled !== state.enabled
-      if (!enabledChanged && !modulesChanged && !stripChanged && !extraChanged) return
+      if (!enabledChanged && !modulesChanged && !stripChanged && !extraChanged && !customPromptChanged) return
       state.stripHostIdentity = stripHostIdentity
+      state.customPrompt = customPrompt
       state.extraPresets = extraPresets
-      state.fusedText.clear()
-      if (!enabledChanged && !modulesChanged) return
-      clearShadows()
       state.modules = modules
-      state.fusedMinimal = modeIssues('minimal').length === 0 && state.startup.has('minimal')
-        ? fusedMinimalPrompt(modules) : null
       state.enabled = enabled
-      if (enabled) onEnable()
-      else onDisable()
+      state.fusedText.clear()
+      if (enabledChanged || stripChanged || modulesChanged || customPromptChanged) {
+        if (enabled && (enabledChanged || modulesChanged)) {
+          void ensureChecks()
+        }
+        syncActiveShadows()
+      }
     })
-    if (state.enabled) onEnable()
+    if (state.enabled) void ensureChecks()
+    if (state.enabled || state.stripHostIdentity) syncActiveShadows()
     return () => {
+      state.active = false
       state.enabled = false
+      state.stripHostIdentity = false
       unwatch()
       clearShadows()
     }

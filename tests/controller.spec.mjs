@@ -9,6 +9,7 @@ function controllerFixture(initial = {}, acceptMutation = true, options = {}) {
   const pendingStatuses = []
   const subscribers = new Set()
   const writes = []
+  const unsets = []
   const mutations = []
   const form = {
     getSnapshot: () => ({ status: 'ready', writable: true, value }),
@@ -17,6 +18,15 @@ function controllerFixture(initial = {}, acceptMutation = true, options = {}) {
       writes.push({ field, next })
       if (options.rejectSetting) return false
       value = { ...value, [field]: next }
+      for (const listener of subscribers) listener()
+      return true
+    },
+    unset: async (field) => {
+      unsets.push(field)
+      if (options.rejectSetting) return false
+      const next = { ...value }
+      delete next[field]
+      value = next
       for (const listener of subscribers) listener()
       return true
     },
@@ -40,7 +50,21 @@ function controllerFixture(initial = {}, acceptMutation = true, options = {}) {
     const endpoint = method.slice('dsh-unrestricted/'.length)
     if (endpoint === 'status' || endpoint === 'recheck') {
       if (options.deferStatus) return new Promise((resolve, reject) => pendingStatuses.push({ resolve, reject }))
-      return { ok: true, value: { enabled: value.enabled, modes: {}, modules: [], usage: {} } }
+      return {
+        ok: true,
+        value: {
+          enabled: value.enabled,
+          customPrompt: value.customPrompt ?? '',
+          defaultPrompt: options.defaultPrompt ?? 'DEFAULT_EXECUTION_BLOCK',
+          isCustomPrompt: Boolean(value.customPrompt && value.customPrompt !== (options.defaultPrompt ?? 'DEFAULT_EXECUTION_BLOCK')),
+          modes: options.modes ?? {
+            standard: { state: 'active', issues: [] },
+            chat: { state: 'active', issues: [] },
+          },
+          modules: [],
+          usage: {},
+        },
+      }
     }
     if (endpoint === 'preview') return new Promise((resolve, reject) => { pendingPreviews.push({ resolve, reject }) })
     throw new Error(`unexpected endpoint: ${endpoint}`)
@@ -52,7 +76,7 @@ function controllerFixture(initial = {}, acceptMutation = true, options = {}) {
     effect: fn => fn(),
   }
   return {
-    face: createUnrestrictedController(ctx).face(), writes, mutations, calls,
+    face: createUnrestrictedController(ctx).face(), writes, unsets, mutations, calls,
     finishStatus: (index, status) => pendingStatuses[index].resolve({ ok: true, value: status }),
     failStatus: (index, error) => pendingStatuses[index].reject(error),
     finishPreview: (text = 'stale preview', index = 0) => pendingPreviews[index].resolve({ ok: true, value: { available: true, text } }),
@@ -259,4 +283,33 @@ test('stripHostIdentity switch persists its setting and clears cached previews',
   const view = face.hooks.view.getSnapshot()
   assert.equal(view.stripHostIdentity, true)
   assert.equal(view.previews.standard, undefined)
+})
+
+test('customPrompt editing persists normalized text, invalidates previews, and resets cleanly', async () => {
+  const { face, writes, unsets, finishPreview } = controllerFixture()
+  await face.refresh()
+  assert.deepEqual(Object.keys(face.hooks.view.getSnapshot().status.modes), ['standard', 'chat'])
+
+  const pending = face.loadPreview('standard')
+  finishPreview('default preview')
+  await pending
+  assert.equal(face.hooks.view.getSnapshot().previews.standard.status, 'ready')
+
+  assert.equal(await face.setCustomPrompt('Line A\r\nLine B'), true)
+  assert.deepEqual(writes, [{ field: 'customPrompt', next: 'Line A\nLine B' }])
+  let view = face.hooks.view.getSnapshot()
+  assert.equal(view.customPrompt, 'Line A\nLine B')
+  assert.equal(view.isCustomPrompt, true)
+  assert.equal(view.previews.standard, undefined)
+
+  // Saving the exact default clears customPrompt instead of storing a redundant override.
+  assert.equal(await face.setCustomPrompt('DEFAULT_EXECUTION_BLOCK'), true)
+  assert.deepEqual(unsets, ['customPrompt'])
+  view = face.hooks.view.getSnapshot()
+  assert.equal(view.customPrompt, '')
+  assert.equal(view.isCustomPrompt, false)
+
+  await face.setCustomPrompt('Temporary override')
+  assert.equal(await face.resetCustomPrompt(), true)
+  assert.equal(face.hooks.view.getSnapshot().customPrompt, '')
 })

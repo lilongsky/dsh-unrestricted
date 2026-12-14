@@ -2,6 +2,15 @@
 
 本 fork 独立编号；包名 `dsh-unrestricted`、配置 ID / Settings namespace `unrestricted` 保持不变。
 
+## 0.3.5 — 2026-12-15
+
+适配 DSH `0.3.0-rc.2`（声明范围 `>=0.2.2-rc.1 <0.4.0-0`），并吸收上游至 [`v0.2.19`](https://github.com/yexi-by/dsh-unrestricted/tree/v0.2.19)（`6380eea`）的兼容性与功能修复。
+
+- **版本声明与段落 `order` 修复**：将 `engines.dsh` 与 `peerDependencies` 放宽至 `>=0.2.2-rc.1 <0.4.0-0`（同时更新 `devDependencies` 至 DSH `0.3.0-rc.2` 与 React 19）；`fuseSections()` 为注入的 `unrestricted:execution-mode` 段落分配有限数值 `order` 与 `interpolate: false`，解决 DSH `>=0.2.3-alpha.2` 的 `system/message` 序列化校验拒收。
+- **DSH `0.2.3+` / `0.3.0` 宿主接口与 `chat` 预设适配**：兼容 `tools.get()` 工具注册表、`ToolStep.capture()` 静态预览捕获以及 `Volatile<T>` 配置与人设前缀；支持内置 `chat` 完整人设预设（按宿主 `agentPresets.list()` 动态裁剪，兼顾旧版宿主），并在 `stripHostIdentity` 下同步清洗中文 DeepSeek 品牌声明（保留模型 ID）。
+- **自定义提示词自由编辑与模块化保留**：新增 `customPrompt` 配置与面板内嵌编辑器（支持保存、`Ctrl/Cmd + Enter` 快捷键、放弃更改与一键恢复默认）；留空或恢复默认后自动回退到十个模块化开关的组合正文，并完整保留快捷启用组、SHA-256 指纹与公开精确 `/api/dsh-unrestricted/*` 路由。
+- **验证结果**：`tsc --noEmit`、`tsdown` 客户端构建、83 项单元测试全部通过，并在独立临时 `DSH_HOME` 下完成实际 DSH `0.3.0-rc.2` 插件安装与实时接口/预览校验。
+
 ## 0.3.4 — 2026-11-21
 
 适配 DSH `0.2.2-rc.5`（声明范围 `>=0.2.2-rc.1 <0.2.3-0`），并吸收上游至 [`v0.2.15`](https://github.com/yexi-by/dsh-unrestricted/tree/v0.2.15)（`c79ce9c`）的关键修复。

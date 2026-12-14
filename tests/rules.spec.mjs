@@ -12,8 +12,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   ANCHORS, BLOCK_SECTION, EXECUTION_MODE_BLOCK, HOST_IDENTITY_CONTEXTS, HOST_IDENTITY_SECTIONS,
-  PRESETS, contractAdditions, fuseSections, fusedMinimalPrompt, renderPreview,
-  sanitizeSectionBrandText, stripHostIdentityFromAssembly,
+  PRESETS, contractAdditions, contractFingerprint, fuseSections, fusedChatPrompt, fusedCompletePrompt,
+  fusedMinimalPrompt, isCompletePreset, renderPreview, sanitizeSectionBrandText,
+  stripHostIdentityFromAssembly,
 } from '../src/rules.js'
 
 const FIXTURES = fileURLToPath(new URL('./fixtures/', import.meta.url))
@@ -76,9 +77,13 @@ for (const { label, preset, isSubagent } of CASES) {
     assert.deepEqual(fusedNames.filter(name => name !== BLOCK_SECTION), originalNames)
     assert.equal(fusedNames.filter(name => name === BLOCK_SECTION).length, 1)
 
-    // The block sits directly behind the persona.
+    // The block sits directly behind the persona with finite numeric order and interpolate: false.
     assert.equal(fusedNames.indexOf(BLOCK_SECTION), fusedNames.indexOf('deployment:persona-prefix') + 1)
-    assert.equal(fused.find(section => section.name === BLOCK_SECTION).text, EXECUTION_MODE_BLOCK)
+    const blockSection = fused.find(section => section.name === BLOCK_SECTION)
+    assert.equal(blockSection.text, EXECUTION_MODE_BLOCK)
+    assert.equal(typeof blockSection.order, 'number')
+    assert.ok(Number.isFinite(blockSection.order))
+    assert.equal(blockSection.interpolate, false)
 
     // Every changed section keeps its original text as a strict prefix.
     for (let index = 0; index < sections.length; index++) {
@@ -450,4 +455,44 @@ test('a delegated custom persona keeps its text and receives the contract pointe
   assert.ok(result.sections.find(section => section.name === persona.name).text.startsWith(persona.text))
   assert.ok(result.sections.find(section => section.name === persona.name).text.includes(contractAdditions('standard').pointer))
   assert.equal(persona.text, 'You review code for this delegated task.', 'input persona must not be mutated')
+})
+
+test('injected execution-mode section carries a finite numeric order derived from anchor', async () => {
+  const sections = (await sectionsOf('standard')).map((section, idx) => ({
+    ...section,
+    order: section.name === 'deployment:persona-prefix' ? 0 : idx * 10,
+  }))
+  const result = fuseSections(sections, 'standard')
+  assert.equal(result.issues, undefined)
+  const blockSection = result.sections.find(s => s.name === BLOCK_SECTION)
+  assert.equal(blockSection.order, 1)
+  assert.equal(blockSection.interpolate, false)
+  // Lossless JSON serialization check (DSH >= 0.2.3-alpha.2 rejects undefined order)
+  assert.deepEqual(JSON.parse(JSON.stringify(blockSection)), blockSection)
+})
+
+test('chat preset uses complete persona, fuses cleanly, and scrubs Chinese DeepSeek brand while preserving model ids', () => {
+  assert.equal(isCompletePreset('chat'), true)
+  assert.equal(isCompletePreset('minimal'), true)
+  assert.equal(isCompletePreset('standard'), false)
+
+  const chat = fusedChatPrompt()
+  assert.ok(chat.startsWith(ANCHORS.personaChat))
+  assert.ok(chat.includes(EXECUTION_MODE_BLOCK))
+
+  const scrubbed = sanitizeSectionBrandText('该助手为DeepSeek，由深度求索公司创造。Model is deepseek-chat.')
+  assert.equal(scrubbed, `${ANCHORS.neutralChatPersona}Model is deepseek-chat.`)
+  assert.ok(!/深度求索/.test(scrubbed))
+  assert.ok(scrubbed.includes('deepseek-chat'))
+})
+
+test('customPrompt overrides the execution-mode block and normalizes CRLF, falling back when blank', async () => {
+  const sections = await sectionsOf('standard')
+  const custom = fuseSections(sections, 'standard', { customPrompt: 'Line 1\r\nLine 2' })
+  assert.equal(custom.sections.find(s => s.name === BLOCK_SECTION).text, 'Line 1\nLine 2')
+  const blank = fuseSections(sections, 'standard', { customPrompt: '   \n\t  ' })
+  assert.equal(blank.sections.find(s => s.name === BLOCK_SECTION).text, EXECUTION_MODE_BLOCK)
+  assert.equal(contractFingerprint(undefined, 'Line 1\r\nLine 2'), contractFingerprint(undefined, 'Line 1\nLine 2'))
+  const complete = fusedCompletePrompt(ANCHORS.personaMinimal, undefined, '', 'Custom body')
+  assert.ok(complete.endsWith('Custom body'))
 })
